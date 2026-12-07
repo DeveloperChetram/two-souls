@@ -66,5 +66,5 @@ jobs:
               && pm2 reload two-souls --update-env \
               || NODE_ENV=production pm2 start dist/server/src/main.js --name two-souls --max-memory-restart 400M
             pm2 save
-            curl -fsS --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:8085/api/health
+            curl -fsS --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:8050/api/health
           '
