@@ -1,6 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
+import * as path from 'path';
 import appConfig from './config/app.config';
 import databaseConfig from './config/database.config';
 import { RateLimitMiddleware } from './common/middleware/rate-limit.middleware';
@@ -18,7 +19,13 @@ import { WebsocketModule } from './modules/websocket/websocket.module';
     ConfigModule.forRoot({
       isGlobal: true,
       load: [appConfig, databaseConfig],
-      envFilePath: ['.env', '../.env'],
+      envFilePath: [
+        '.env',
+        '../.env',
+        path.resolve(__dirname, '../../.env'),
+        path.resolve(__dirname, '../../../.env'),
+        path.resolve(__dirname, '../../../../.env'),
+      ],
     }),
     MongooseModule.forRootAsync({
       inject: [ConfigService],
