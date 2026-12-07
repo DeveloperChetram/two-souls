@@ -1,0 +1,70 @@
+name: Deploy Two Souls
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build & test NestJS backend
+        run: |
+          npm --prefix server ci
+          npm --prefix server run build
+          npm --prefix server test
+
+      - name: Build React frontend
+        run: |
+          npm --prefix application ci
+          npm --prefix application run build
+
+      - name: Stage production files (without node_modules)
+        run: |
+          mkdir -p release/server release/application
+          cp -r server/dist release/server/dist
+          cp server/package.json server/package-lock.json release/server/
+          cp -r application/dist release/application/dist
+          
+
+      - name: Sync to /home/ubuntu/two-souls-production
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          HOST: ${{ secrets.SERVER_HOST }}
+          USER: ${{ secrets.SERVER_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          rsync -az --delete \
+            --exclude '.env' \
+            --exclude 'server/node_modules' \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+            release/ "$USER@$HOST:/home/ubuntu/two-souls-production/"
+            
+            
+      - name: Install prod server deps & reload PM2
+        env:
+          HOST: ${{ secrets.SERVER_HOST }}
+          USER: ${{ secrets.SERVER_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no "$USER@$HOST" '
+            set -e
+            cd /home/ubuntu/two-souls-production
+            npm --prefix server ci --omit=dev
+            cd server
+            pm2 describe two-souls >/dev/null 2>&1 \
+              && pm2 reload two-souls --update-env \
+              || NODE_ENV=production pm2 start dist/server/src/main.js --name two-souls --max-memory-restart 400M
+            pm2 save
+            curl -fsS --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:8085/api/health
+          '
