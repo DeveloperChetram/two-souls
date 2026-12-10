@@ -1,5 +1,6 @@
 import { MAP_HEIGHT_TILES, MAP_WIDTH_TILES } from '@shared/constants';
 import {
+  type CoupleAnchor,
   FLOWER_KINDS,
   type FlowerKind,
   type InteriorId,
@@ -7,6 +8,7 @@ import {
   type MapId,
   OUTDOOR_ZONES,
   placeAt,
+  type SnowmanSiteId,
   TOTAL_PLACES,
   WORLD_TILES_H,
   WORLD_TILES_W,
@@ -42,10 +44,26 @@ export const T = {
   VOID: 10,
   FURN: 11,
   MAT: 12,
+  // Winter tiles (Himachal)
+  SNOW: 13,
+  SNOWPATH: 14,
+  ICE: 15,
+  RIVER: 16,
+  COBBLE: 17,
+  CLIFF: 18,
+  DEEPSNOW: 19,
+  // Himachal interiors: kath-kuni timber walls and deodar floorboards.
+  WOODWALL: 20,
+  WOODFLOOR: 21,
 } as const;
 
-export const SOLID = new Uint8Array(16);
+export const SOLID = new Uint8Array(32);
 SOLID[T.WATER] = SOLID[T.HEDGE] = SOLID[T.WALL] = SOLID[T.VOID] = SOLID[T.FURN] = 1;
+SOLID[T.RIVER] = SOLID[T.CLIFF] = SOLID[T.DEEPSNOW] = SOLID[T.WOODWALL] = 1;
+
+/** Tiles that show footprints and take snow angels. */
+export const SNOWY = new Uint8Array(32);
+SNOWY[T.SNOW] = SNOWY[T.SNOWPATH] = 1;
 
 export const tiles = new Uint8Array(MW * WH);
 export const tAt = (x: number, y: number): number =>
@@ -130,7 +148,22 @@ export interface MapEntry {
 }
 
 export interface Interactable {
-  type: 'portal' | 'spot' | 'carve' | 'wish' | 'bench' | 'flower' | 'tree' | 'water' | 'event';
+  type:
+    | 'portal'
+    | 'spot'
+    | 'carve'
+    | 'wish'
+    | 'bench'
+    | 'flower'
+    | 'tree'
+    | 'water'
+    | 'event'
+    // Himachal
+    | 'seat'
+    | 'snowman'
+    | 'cafe'
+    | 'wardrobe'
+    | 'decor';
   x: number;
   y: number;
   r?: number;
@@ -148,6 +181,10 @@ export interface Interactable {
   bench?: BenchObj;
   f?: WorldFlower;
   t?: WorldObject;
+  /** For type 'seat': the bed, table or hearth to sit or lie at. */
+  spot?: CoupleSpot;
+  /** For type 'snowman': where the snowman is built. */
+  site?: SnowmanSite;
 }
 
 export interface FurnItem {
@@ -186,7 +223,56 @@ export interface HouseMeta {
   smokeT?: number;
 }
 
+/** Kinds of map explorer markers (the legend). */
+export type MarkerIcon =
+  | 'home'
+  | 'mountain'
+  | 'forest'
+  | 'bridge'
+  | 'tunnel'
+  | 'couple'
+  | 'gift'
+  | 'star'
+  | 'campfire'
+  | 'camera'
+  | 'cafe'
+  | 'shop'
+  | 'bus'
+  | 'boat'
+  | 'temple';
+
+/** A named point of interest shown on the map explorer. */
+export interface MapMarker {
+  x: number;
+  y: number;
+  icon: MarkerIcon;
+  name: string;
+}
+
+/**
+ * A spot where couple actions happen (shared/content/couple-actions.ts `place`):
+ * a bed, a bonfire, a hearth, a café table. Benches count too (World.benches).
+ * Where the two players go is worked out in features/couple-spots.ts.
+ */
+export interface CoupleSpot {
+  kind: CoupleAnchor;
+  x: number;
+  y: number;
+  /** For benches: the bench (its seats). */
+  bench?: BenchObj;
+}
+
+/** Where a snowman can be built (shared/content/snowman.ts). */
+export interface SnowmanSite {
+  id: SnowmanSiteId;
+  x: number;
+  y: number;
+}
+
 export const World = {
+  markers: [] as MapMarker[],
+  spots: [] as CoupleSpot[],
+  snowmanSites: [] as SnowmanSite[],
   objects: [] as WorldObject[],
   trees: [] as WorldObject[],
   grid: new Map<number, ColliderRect[]>(),
@@ -359,6 +445,9 @@ export function roomOf(mapId: MapId): RoomInstance | undefined {
 
 export function genWorld(SPR: SpritesBank): void {
   World.objects.length = 0;
+  World.markers.length = 0;
+  World.spots.length = 0;
+  World.snowmanSites.length = 0;
   World.trees.length = 0;
   World.grid.clear();
   World.interact.length = 0;

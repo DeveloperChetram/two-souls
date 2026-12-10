@@ -83,6 +83,56 @@ export const COUPLE_QUESTS: QuestDefinition[] = [
     target: 1,
     stat: 'lanternsReleased',
   },
+  // Himachal Winter Wonderland
+  {
+    id: 'snowball_sweethearts',
+    title: 'Snowball Sweethearts',
+    description: 'Land 10 snowballs on each other in the snow',
+    target: 10,
+    stat: 'snowballHits',
+  },
+  {
+    id: 'our_snowman',
+    title: 'Our Little Snowman',
+    description: 'Build a snowman together, from snowball to woolly hat',
+    target: 1,
+    stat: 'snowmenBuilt',
+  },
+  {
+    id: 'snow_angels',
+    title: 'Angels in the Snow',
+    description: 'Make snow angels side by side',
+    target: 1,
+    stat: 'snowAngels',
+  },
+  {
+    id: 'carried_away',
+    title: 'Carried Away',
+    description: 'Carry each other through the snow 3 times',
+    target: 3,
+    stat: 'carriesCount',
+  },
+  {
+    id: 'under_one_blanket',
+    title: 'Under One Blanket',
+    description: 'Share a blanket by a fire or on a bench 3 times',
+    target: 3,
+    stat: 'blanketsShared',
+  },
+  {
+    id: 'first_cafe_date',
+    title: 'Our First Café Date',
+    description: 'Order something warm and share a table at the Cushion Café',
+    target: 1,
+    stat: 'cafeDates',
+  },
+  {
+    id: 'good_morning_love',
+    title: 'Good Morning, Love',
+    description: 'Fall asleep together in the cabin and wake up to the sunrise',
+    target: 1,
+    stat: 'nightsTogether',
+  },
 ];
 
 export const QUEST_BY_ID: Readonly<Record<string, QuestDefinition>> = Object.fromEntries(

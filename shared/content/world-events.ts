@@ -75,6 +75,7 @@ export const WORLD_EVENTS = [
     icon: '🌸',
     announce: 'Cherry blossoms are drifting on the wind 🌸',
     schedule: { kind: 'season', from: '03-20', to: '04-20' },
+    maps: ['valley', 'moonshell_beach'],
     fx: 'petal_storm',
   },
   {

@@ -1,4 +1,5 @@
-import { type ActionId, FLOWER_KINDS, isFlowerKind } from '@shared/content';
+import { type ActionId, FLOWER_KINDS, isFlowerKind, isQuiltTheme } from '@shared/content';
+import { cafeItem, isCafeItem } from './cafe';
 import { CONFIG, HEART_COLS, PETAL_COLS } from '../config';
 import type { GameContext } from '../core/context';
 import { addFx, burst, projectile } from '../effects';
@@ -135,6 +136,23 @@ export function createPartnerActionHandlers(game: GameContext): Record<ActionId,
     lantern: ({ P, here }) => {
       if (here) lanternFx(P);
       game.toast(`${P.name} released a lantern 🏮`);
+    },
+
+    snowball: ({ d, here }) => game.snow.onPartnerThrow(d, here),
+
+    snowball_hit: () => game.snow.onPartnerHit(),
+
+    snowman: ({ d }) => game.snow.onPartnerStep(d, World.snowmanSites),
+
+    order: ({ d, P, here }) => {
+      if (!isCafeItem(d.item)) return;
+      P.held = d.item;
+      const it = cafeItem(d.item);
+      if (here) game.toast(`${P.name} ordered ${it.name} ${it.icon}`);
+    },
+
+    decor: ({ d }) => {
+      if (isQuiltTheme(d.theme)) game.setQuilt(d.theme, 'partner');
     },
 
     photo: ({ P, here }) => {

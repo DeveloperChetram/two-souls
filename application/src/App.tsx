@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { GameCanvas } from './components/GameCanvas';
 import { HudOverlay } from './components/HudOverlay';
+import { MapExplorer } from './components/MapExplorer';
 import { PauseMenu } from './components/PauseMenu';
 import { SuccessOverlay } from './components/SuccessOverlay';
 import { WaitingScreen } from './components/WaitingScreen';
@@ -51,6 +52,7 @@ export function App() {
       {snap.phase === 'play' && <HudOverlay snap={snap} />}
 
       {snap.phase === 'play' && snap.menuOpen && <PauseMenu snap={snap} />}
+      {snap.phase === 'play' && snap.mapOpen && <MapExplorer />}
     </>
   );
 }

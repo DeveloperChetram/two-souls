@@ -2,12 +2,20 @@ import { Logger } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import {
   COUPLE_ACTION_BY_ID,
+  COUPLE_ANCHOR_REACH,
+  COUPLE_CARRY_GRACE_MS,
   COUPLE_REQUEST_COOLDOWN_MS,
   COUPLE_REQUEST_TIMEOUT_MS,
   type CoupleActionDef,
   type CoupleActionId,
+  coupleAnchors,
   isCoupleActionId,
+  MAP_BY_ID,
+  mapIdAt,
+  morningOffset,
+  sameSpace,
 } from '../../../../shared/content';
+import { isFiniteNumber } from '../../utils/sanitize';
 import { PlayerRole, WS_EVENTS } from '../../../../shared/events';
 import { GameEventBus } from '../events/game-event-bus';
 import { ActiveClient, ActiveRoom, RoomMemoryService } from '../rooms/room-memory.service';
@@ -20,6 +28,7 @@ export type CoupleDeclineReason =
   | 'busy'
   | 'cooldown'
   | 'too_far'
+  | 'wrong_place'
   | 'unavailable';
 
 /** Why a running action stopped. Sent in COUPLE_END. */
@@ -71,9 +80,13 @@ export class CoupleActionManager {
     if (this.deps.roomMemory.distanceBetween(client, partner) > def.maxPartnerDist) {
       return reject('too_far');
     }
+    const at = anchorPoint(def, data.at);
+    if (at === undefined || !placeOk(def, client, at) || !placeOk(def, partner, at)) {
+      return reject('wrong_place');
+    }
 
     if (!def.consent) {
-      this.start(room, def, role);
+      this.start(room, def, role, undefined, at);
       return;
     }
 
@@ -86,6 +99,7 @@ export class CoupleActionManager {
       from: role,
       expiresAt: Date.now() + COUPLE_REQUEST_TIMEOUT_MS,
       timer,
+      at,
     };
     const out = { id, action, expiresIn: COUPLE_REQUEST_TIMEOUT_MS };
     // Echo to the requester (from = own role) so it learns the id; the partner gets the prompt.
@@ -115,7 +129,10 @@ export class CoupleActionManager {
     if (this.deps.roomMemory.distanceBetween(client, partner) > def.maxPartnerDist) {
       return declined('too_far');
     }
-    this.start(room, def, pending.from, pending.id);
+    if (!placeOk(def, client, pending.at) || !placeOk(def, partner, pending.at)) {
+      return declined('wrong_place');
+    }
+    this.start(room, def, pending.from, pending.id, pending.at);
   }
 
   /** COUPLE_CANCEL from either player: withdraw own request, or stop the running action. */
@@ -141,9 +158,20 @@ export class CoupleActionManager {
   checkDistance(client: ActiveClient): void {
     const ctx = this.context(client);
     if (!ctx?.room.couple.active) return;
-    const def = COUPLE_ACTION_BY_ID[ctx.room.couple.active.action];
+    const active = ctx.room.couple.active;
+    const def = COUPLE_ACTION_BY_ID[active.action];
     const dist = ctx.partner ? this.deps.roomMemory.distanceBetween(client, ctx.partner) : Infinity;
-    if (dist > def.maxPartnerDist + APART_SLACK) this.end(ctx.room, 'apart');
+    if (dist <= def.maxPartnerDist + APART_SLACK) {
+      active.apartSince = undefined;
+      return;
+    }
+    // A carried partner follows a moment later (e.g. through a door): give them time.
+    if (def.arrange === 'carry') {
+      const t = Date.now();
+      active.apartSince ??= t;
+      if (t - active.apartSince < COUPLE_CARRY_GRACE_MS) return;
+    }
+    this.end(ctx.room, 'apart');
   }
 
   /** A player left the room (the client is already removed from `room.clients`). */
@@ -161,7 +189,13 @@ export class CoupleActionManager {
     if (room.couple.active) this.end(room, 'left', role);
   }
 
-  private start(room: ActiveRoom, def: CoupleActionDef, initiator: PlayerRole, id = newId()): void {
+  private start(
+    room: ActiveRoom,
+    def: CoupleActionDef,
+    initiator: PlayerRole,
+    id = newId(),
+    at: { x: number; y: number } | null = null,
+  ): void {
     const a = room.clients.get(initiator);
     const b = room.clients.get(initiator === 'male' ? 'female' : 'male');
     if (!a || !b) return;
@@ -183,8 +217,8 @@ export class CoupleActionManager {
         id,
         action: def.id,
         initiator,
-        mx: Math.round((a.x + b.x) / 2),
-        my: Math.round((a.y + b.y) / 2),
+        mx: at ? at.x : Math.round((a.x + b.x) / 2),
+        my: at ? at.y : Math.round((a.y + b.y) / 2),
         left: a.x <= b.x ? a.role : b.role,
         durationMs: def.durationMs,
       },
@@ -209,6 +243,10 @@ export class CoupleActionManager {
       reason,
       ...(by ? { by } : {}),
     });
+    if (reason === 'done' && COUPLE_ACTION_BY_ID[active.action].morning) {
+      room.clockOffsetMs = morningOffset(Date.now(), room.clockOffsetMs);
+      this.toBoth(room, WS_EVENTS.WORLD_CLOCK, { offsetMs: room.clockOffsetMs, reason: 'morning' });
+    }
   }
 
   private expire(room: ActiveRoom, id: string): void {
@@ -233,6 +271,25 @@ export class CoupleActionManager {
   private toBoth(room: ActiveRoom, type: string, data: Record<string, unknown>, from?: PlayerRole): void {
     for (const c of room.clients.values()) this.deps.send(c, type, data, room.roomCode, from);
   }
+}
+
+/**
+ * The spot of an anchored action, from the request (`at`), rounded; null for actions
+ * without a place; undefined when the request lacks a valid spot.
+ */
+function anchorPoint(def: CoupleActionDef, raw: unknown): { x: number; y: number } | null | undefined {
+  if (!coupleAnchors(def).length) return null;
+  const at = raw as { x?: unknown; y?: unknown } | null;
+  if (!at || !isFiniteNumber(at.x) || !isFiniteNumber(at.y)) return undefined;
+  return { x: Math.round(at.x), y: Math.round(at.y) };
+}
+
+/** The player is where the action can happen: at its spot, and on snow when it needs snow. */
+function placeOk(def: CoupleActionDef, c: ActiveClient, at: { x: number; y: number } | null): boolean {
+  if (def.place?.snow && MAP_BY_ID[c.mapId].weather !== 'snow') return false;
+  if (!at) return true;
+  if (!sameSpace(mapIdAt(at.x, at.y), c.mapId)) return false;
+  return Math.hypot(c.x - at.x, c.y - at.y) <= COUPLE_ANCHOR_REACH;
 }
 
 function newId(): string {

@@ -1,5 +1,6 @@
-import type { MapId } from '@shared/content';
+import type { CoupleAnchor, MapId, SnowmanSiteId } from '@shared/content';
 import type { Direction } from '@shared/events';
+import type { MarkerIcon } from '../world';
 
 /** Map-local tile coordinates; fractions are fine (0.5 = middle of a tile). */
 export type TilePoint = readonly [number, number];
@@ -16,7 +17,17 @@ export type TileName =
   | 'flowerbed'
   | 'floor'
   | 'wall'
-  | 'void';
+  | 'void'
+  // winter
+  | 'snow'
+  | 'snowpath'
+  | 'ice'
+  | 'river'
+  | 'cobble'
+  | 'cliff'
+  | 'deepsnow'
+  | 'woodwall'
+  | 'woodfloor';
 
 export interface LayoutObject {
   /** Sprite key: a sheet frame (`beach.palm`) or a built-in sprite (`tree.pine.0`, `rock`, `bush.1`...). */
@@ -30,6 +41,8 @@ export interface LayoutObject {
   solid?: true | readonly [number, number, number, number];
   /** Drawn flat on the ground, under players (towels, rugs...). */
   ground?: boolean;
+  /** Glows at night (bonfires, lanterns): `dy` px above the anchor, size `s` (default 1). */
+  light?: { dy: number; s?: number };
 }
 
 export interface LayoutSpot {
@@ -55,6 +68,37 @@ export interface LayoutPortal {
   /** Also triggers when walking into this tile rect [x, y, w, h] facing `dir`. */
   walk?: { rect: readonly [number, number, number, number]; dir: Direction };
   sfx?: string;
+}
+
+/** A point of interest for the map explorer (cafés, viewpoints, bridges...). */
+export interface LayoutMarker {
+  at: TilePoint;
+  icon: MarkerIcon;
+  name: string;
+}
+
+/**
+ * A spot for couple actions (a bed, a hearth, a café table...). Benches and
+ * `hp.bonfire` objects become spots automatically.
+ */
+export interface LayoutCoupleSpot {
+  kind: CoupleAnchor;
+  at: TilePoint;
+}
+
+/** A patch of snow where the couple can build a snowman together. */
+export interface LayoutSnowman {
+  id: SnowmanSiteId;
+  at: TilePoint;
+}
+
+/** Something to use with E that runs game code: the café counter, a wardrobe, the quilt chest. */
+export interface LayoutUse {
+  kind: 'cafe' | 'wardrobe' | 'decor';
+  at: TilePoint;
+  label: string;
+  /** Reach in px (default 22). */
+  r?: number;
 }
 
 export interface LayoutEntry {
@@ -83,4 +127,8 @@ export interface MapLayout {
   /** Named arrival points for portals (`<map>:<entry>`). */
   entries?: Readonly<Record<string, LayoutEntry>>;
   portals?: readonly LayoutPortal[];
+  markers?: readonly LayoutMarker[];
+  coupleSpots?: readonly LayoutCoupleSpot[];
+  snowmen?: readonly LayoutSnowman[];
+  uses?: readonly LayoutUse[];
 }

@@ -17,6 +17,7 @@ import {
   isActionId,
   isDirection,
   isEmoteId,
+  isOutfitId,
   isPose,
 } from '../../../../shared/content';
 import { Direction, PlayerRole, Pose, WS_EVENTS } from '../../../../shared/events';
@@ -417,6 +418,8 @@ export class GameGateway
           chatHistory,
           quests,
           worldEvents: this.worldEvents.current(),
+          snowmen: Object.fromEntries(activeRoom.snowmen),
+          clockOffsetMs: activeRoom.clockOffsetMs,
         },
       },
       roomCode,
@@ -447,6 +450,7 @@ export class GameGateway
     const pose: Pose | null = isPose(d.pose) ? d.pose : null;
     const moving = Boolean(d.moving);
     const running = Boolean(d.running);
+    client.outfit = isOutfitId(d.outfit) ? d.outfit : null;
 
     const newlyVisited = this.roomMemory.updatePosition(
       client,
@@ -481,6 +485,7 @@ export class GameGateway
         pose,
         pl: isFiniteNumber(d.pl) ? clamp(Math.round(d.pl), 0, 30000) : 0,
         face: d.face === 'left' || d.face === 'right' ? d.face : null,
+        outfit: client.outfit,
         ...(d.tp ? { tp: 1 } : {}),
       };
       this.send(partner, WS_EVENTS.PLAYER_MOVE, out, client.room, client.role);
