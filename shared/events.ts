@@ -21,6 +21,8 @@ export const WS_EVENTS = {
   COUPLE_END: 'COUPLE_END',
   /** Server -> client: the world events running now ({ active: ActiveWorldEvent[], started }). */
   WORLD_EVENT_STATE: 'WORLD_EVENT_STATE',
+  /** Server -> both: the room's day/night clock moved ({ offsetMs, reason }). */
+  WORLD_CLOCK: 'WORLD_CLOCK',
   CHAT_MESSAGE: 'CHAT_MESSAGE',
   TYPING_STATUS: 'TYPING_STATUS',
   GAME_STATE: 'GAME_STATE',

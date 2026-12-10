@@ -5,10 +5,11 @@ import {
   type MapId,
   mapIdAt,
   placeAt,
+  sameSpace,
   WORLD_MAX_X,
   WORLD_MAX_Y,
 } from '../../../../shared/content';
-import type { CoupleActionId } from '../../../../shared/content';
+import type { CoupleActionId, OutfitId, SnowmanState } from '../../../../shared/content';
 import { Direction, PlayerRole, Pose } from '../../../../shared/events';
 import { SPAWN_POSITIONS } from '../../utils/world-data';
 import { hashReconnectToken, verifyReconnectToken } from '../../utils/auth';
@@ -32,6 +33,8 @@ export interface ActiveClient {
   moving: boolean;
   running: boolean;
   pose: Pose | null;
+  /** Outfit chosen by the player (relayed in PLAYER_MOVE); null = automatic. */
+  outfit: OutfitId | null;
   /** Map the player is on (derived from the position). */
   mapId: MapId;
 }
@@ -42,6 +45,8 @@ export interface PendingCoupleRequest {
   from: PlayerRole;
   expiresAt: number;
   timer: NodeJS.Timeout;
+  /** Spot of an anchored action (bed, bonfire...), or null. */
+  at: { x: number; y: number } | null;
 }
 
 export interface ActiveCoupleAction {
@@ -50,6 +55,8 @@ export interface ActiveCoupleAction {
   initiator: PlayerRole;
   endsAt: number;
   timer: NodeJS.Timeout;
+  /** Carry actions: when the players first drifted apart (walking through a door). */
+  apartSince?: number;
 }
 
 /** In-memory couple-action state (see modules/websocket/couple-actions.ts). Never persisted. */
@@ -75,6 +82,10 @@ export interface ActiveRoom {
   };
   visitedPlaces: Set<string>;
   couple: RoomCoupleState;
+  /** Snowmen being built, by site (shared/content/snowman.ts). In memory only. */
+  snowmen: Map<string, SnowmanState>;
+  /** Added to the clock for this room's day/night cycle (moves on after a night together). */
+  clockOffsetMs: number;
   chatPersistence: boolean;
   lastActivity: number;
 }
@@ -107,6 +118,7 @@ export class RoomMemoryService {
       moving: false,
       running: false,
       pose: null,
+      outfit: null,
       mapId: DEFAULT_MAP_ID,
     };
     this.socketMap.set(socket, client);
@@ -161,6 +173,8 @@ export class RoomMemoryService {
         stats: { picked: 0, together: 0, wishes: 0, hearts: 0 },
         visitedPlaces: new Set<string>(['meadow']),
         couple: { pending: null, active: null, cooldownUntil: {} },
+        snowmen: new Map(),
+        clockOffsetMs: 0,
         chatPersistence,
         lastActivity: Date.now(),
       };
@@ -221,8 +235,9 @@ export class RoomMemoryService {
     return null;
   }
 
+  /** Distance in px; Infinity when the two are in different spaces (separate maps, not one region). */
   distanceBetween(a: ActiveClient, b: ActiveClient): number {
-    if (a.mapId !== b.mapId) return Infinity;
+    if (!sameSpace(a.mapId, b.mapId)) return Infinity;
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
 

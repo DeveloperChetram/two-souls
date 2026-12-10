@@ -2,6 +2,8 @@ import { TILE_SIZE } from '../constants';
 import {
   DEFAULT_MAP_ID,
   type InteriorId,
+  isHouseInterior,
+  MAP_DEFS,
   MAP_BY_ID,
   mapAt,
   MAPS,
@@ -21,9 +23,9 @@ export type { ZoneDef };
 export const OUTDOOR_ZONES = VALLEY_ZONES;
 
 /** House interiors, in house order (house i leads to INTERIORS[i]). */
-export const INTERIORS: ReadonlyArray<{ id: InteriorId; name: string }> = MAPS.filter(
-  (m) => m.kind === 'interior',
-).map((m) => ({ id: m.id as InteriorId, name: m.name }));
+export const INTERIORS: ReadonlyArray<{ id: InteriorId; name: string }> = MAP_DEFS.filter(isHouseInterior).map(
+  (m) => ({ id: m.id as InteriorId, name: m.name }),
+);
 
 export type OutdoorZoneId = (typeof VALLEY_ZONES)[number]['id'];
 export type { InteriorId };

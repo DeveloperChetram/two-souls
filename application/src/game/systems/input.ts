@@ -32,7 +32,11 @@ export interface InputCommands {
   primaryAction(): void;
   toggleHands(): void;
   toggleMap(): void;
+  /** The map explorer is open (M closes it; other keys are ignored). */
+  isMapOpen(): boolean;
   takePhoto(): void;
+  /** F: throw a snowball on snowy maps. */
+  throwSnowball(): void;
   /** Number keys 1..9, 0 = emote slot 0..9. */
   emoteSlot(slot: number): void;
   reconnect(): void;
@@ -45,6 +49,7 @@ const KEY_COMMANDS: Record<string, (c: InputCommands) => void> = {
   h: (c) => c.toggleHands(),
   m: (c) => c.toggleMap(),
   p: (c) => c.takePhoto(),
+  f: (c) => c.throwSnowball(),
 };
 
 export class KeyboardInput {
@@ -97,6 +102,11 @@ export class KeyboardInput {
     if (k === 'Escape') {
       e.preventDefault();
       c.back();
+      return;
+    }
+    if (c.isMapOpen() && lk === 'm') {
+      e.preventDefault();
+      c.toggleMap();
       return;
     }
     if (c.isMenuOpen()) return;

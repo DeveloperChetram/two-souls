@@ -1,4 +1,4 @@
-import { type ActionId, MAP_BY_ID, mapIdAt } from '@shared/content';
+import { type ActionId, MAP_BY_ID, mapIdAt, QUILT_THEMES } from '@shared/content';
 import type { Direction } from '@shared/events';
 import { HEART_COLS, PETAL_COLS, POEMS, TREE_LINES } from '../config';
 import type { GameContext } from '../core/context';
@@ -121,6 +121,23 @@ const HANDLERS: Record<Interactable['type'], InteractionHandler> = {
     ctx.emit();
   },
 
+  seat: (ctx, it) => {
+    if (it.spot && !ctx.coupleActive()) ctx.takeSeat(it.spot);
+  },
+
+  snowman: (ctx, it) => {
+    if (it.site) ctx.snow.use(it.site);
+  },
+
+  cafe: (ctx) => ctx.openCafe(),
+
+  wardrobe: (ctx) => ctx.changeClothes(),
+
+  decor: (ctx) => {
+    const i = QUILT_THEMES.indexOf(ctx.quilt);
+    ctx.setQuilt(QUILT_THEMES[(i + 1) % QUILT_THEMES.length], 'me');
+  },
+
   spot: (ctx, it, duo) => {
     if (it.piano && ctx.me) {
       playPiano(ctx.me);
@@ -198,6 +215,8 @@ export function nearestInteractable(ctx: GameContext): Interactable | null {
   }
   const found = best as Interactable | null;
   if (found && found.type === 'bench' && p.pose === 'sit') return { ...found, label: 'Stand up' };
+  if (found && found.type === 'snowman' && found.site) return { ...found, label: ctx.snow.label(found.site) };
+  if (found && found.type === 'wardrobe' && p.outfit === 'night') return { ...found, label: 'Change back into day clothes' };
   if (found && found.type === 'carve' && ctx.carved) return { ...found, label: 'Look at your initials' };
   return found;
 }

@@ -1,8 +1,9 @@
-import type { ActionId } from '@shared/content';
+import type { ActionId, QuiltTheme } from '@shared/content';
 import type { PlayerRole } from '@shared/events';
 import type { Player } from '../player';
 import type { EventInteraction } from '../features/world-events';
-import type { BenchObj, FlowerKindKey, Portal } from '../world';
+import type { SnowPlay } from '../features/snow-play';
+import type { BenchObj, CoupleSpot, FlowerKindKey, Portal } from '../world';
 
 export interface LocalStats {
   picked: number;
@@ -26,6 +27,8 @@ export interface GameContext {
   readonly inventory: FlowerKindKey[];
   carved: { a: string; b: string } | null;
   holding: boolean;
+  /** Snowball fights and snowmen (features/snow-play.ts). */
+  readonly snow: SnowPlay;
 
   /** Partner is online and on the same map. */
   partnerHere(): boolean;
@@ -54,4 +57,15 @@ export interface GameContext {
   foundHeart(id: number, mine: boolean): void;
   /** What a running world event lets the player do with E on their map, if anything. */
   eventInteraction(): EventInteraction | null;
+  /** A couple action is running (seats and poses then belong to it). */
+  coupleActive(): boolean;
+  /** Sit or lie down alone at a spot: a bed, a café cushion, the fireside. */
+  takeSeat(spot: CoupleSpot): void;
+  /** Opens the café menu (features/cafe.ts). */
+  openCafe(): void;
+  /** Changes into nightwear, or back. */
+  changeClothes(): void;
+  /** Sets the homestay quilt; `by` = who changed it (null: quietly, e.g. on sync). */
+  setQuilt(theme: QuiltTheme, by: 'me' | 'partner' | null): void;
+  readonly quilt: QuiltTheme;
 }

@@ -1,6 +1,8 @@
 import { ConfigService } from '@nestjs/config';
 import { Types } from 'mongoose';
 import { WebSocket } from 'ws';
+import { TILE_SIZE } from '../../../../shared/constants';
+import { COUPLE_ACTION_BY_ID, MAP_BY_ID, MORNING_PHASE, SNOWMAN_STEPS, dayPhase } from '../../../../shared/content';
 import { WS_EVENTS } from '../../../../shared/events';
 import { ChatService } from '../chat/chat.service';
 import { CoupleSessionsService } from '../couple-sessions/couple-sessions.service';
@@ -405,6 +407,132 @@ describe('GameGateway', () => {
         expect(lastOf(sFemale, WS_EVENTS.COUPLE_DECLINED)?.data.reason).toBe('timeout');
       } finally {
         jest.useRealTimers();
+      }
+    });
+
+    /** Pixel centre of tile (tx, ty) of a map. */
+    const px = (map: 'solang' | 'apple_blossom_cabin', tx: number, ty: number) => {
+      const o = MAP_BY_ID[map].origin as { x: number; y: number };
+      return { x: (o.x + tx) * TILE_SIZE + TILE_SIZE / 2, y: (o.y + ty) * TILE_SIZE + TILE_SIZE / 2 };
+    };
+    const moveBoth = (p: { x: number; y: number }) => {
+      gateway.handleMove(male, { data: { x: p.x - 14, y: p.y, dir: 'right' } });
+      gateway.handleMove(female, { data: { x: p.x + 14, y: p.y, dir: 'left' } });
+    };
+    const accept = () => {
+      const id = lastOf(sFemale, WS_EVENTS.COUPLE_REQUEST)!.data.id;
+      gateway.handleCoupleResponse(female, { data: { id, accept: true } });
+    };
+
+    it('starts anchored actions only at their spot, centred on it', () => {
+      const bed = px('apple_blossom_cabin', 8, 5);
+      moveBoth(bed);
+
+      gateway.handleCoupleRequest(male, { data: { action: 'bed_cuddle' } });
+      expect(lastOf(sMale, WS_EVENTS.COUPLE_DECLINED)?.data.reason).toBe('wrong_place');
+      gateway.handleCoupleRequest(male, { data: { action: 'bed_cuddle', at: { x: bed.x + 200, y: bed.y } } });
+      expect(lastOf(sMale, WS_EVENTS.COUPLE_DECLINED)?.data.reason).toBe('wrong_place');
+      expect(sFemale.sent.some((m) => m.type === WS_EVENTS.COUPLE_REQUEST)).toBe(false);
+
+      gateway.handleCoupleRequest(male, { data: { action: 'bed_cuddle', at: { x: bed.x + 0.4, y: bed.y } } });
+      accept();
+      expect(lastOf(sFemale, WS_EVENTS.COUPLE_START)?.data).toMatchObject({
+        action: 'bed_cuddle',
+        mx: Math.round(bed.x + 0.4),
+        my: bed.y,
+      });
+    });
+
+    it('needs snow for snow angels', () => {
+      gateway.handleCoupleRequest(male, { data: { action: 'snow_angels' } });
+      expect(lastOf(sMale, WS_EVENTS.COUPLE_DECLINED)?.data.reason).toBe('wrong_place');
+
+      moveBoth(px('solang', 30, 18));
+      gateway.handleCoupleRequest(male, { data: { action: 'snow_angels' } });
+      accept();
+      expect(lastOf(sMale, WS_EVENTS.COUPLE_START)?.data.action).toBe('snow_angels');
+    });
+
+    it('keeps a piggyback ride going for a moment while the rider catches up', () => {
+      let now = Date.now();
+      const spy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        gateway.handleCoupleRequest(male, { data: { action: 'piggyback' } });
+        accept();
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_START)?.data.action).toBe('piggyback');
+
+        gateway.handleMove(male, { data: { x: 1400, y: 500, dir: 'right' } });
+        now += 1000;
+        gateway.handleMove(male, { data: { x: 1400, y: 500, dir: 'right' } });
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)).toBeUndefined();
+        // Caught up: the grace resets
+        gateway.handleMove(female, { data: { x: 1400, y: 500, dir: 'right' } });
+        gateway.handleMove(male, { data: { x: 600, y: 500, dir: 'right' } });
+        now += 2000;
+        gateway.handleMove(male, { data: { x: 600, y: 500, dir: 'right' } });
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)).toBeUndefined();
+        now += 1000;
+        gateway.handleMove(male, { data: { x: 600, y: 500, dir: 'right' } });
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)?.data.reason).toBe('apart');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('wakes the room up in the morning after sleeping together, but not after a cancelled night', () => {
+      jest.useFakeTimers();
+      try {
+        const bed = px('apple_blossom_cabin', 8, 5);
+        moveBoth(bed);
+        gateway.handleCoupleRequest(male, { data: { action: 'spend_night', at: bed } });
+        accept();
+        expect(lastOf(sFemale, WS_EVENTS.COUPLE_START)?.data.action).toBe('spend_night');
+        gateway.handleCoupleCancel(female);
+        expect(lastOf(sMale, WS_EVENTS.WORLD_CLOCK)).toBeUndefined();
+
+        jest.advanceTimersByTime(60000);
+        gateway.handleCoupleRequest(female, { data: { action: 'sleep_together', at: bed } });
+        gateway.handleCoupleResponse(male, {
+          data: { id: lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!.data.id, accept: true },
+        });
+        jest.advanceTimersByTime(COUPLE_ACTION_BY_ID.sleep_together.durationMs + 100);
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)?.data.reason).toBe('done');
+        const clockMsg = lastOf(sFemale, WS_EVENTS.WORLD_CLOCK)!;
+        expect(clockMsg.data.reason).toBe('morning');
+        expect(dayPhase(Date.now(), clockMsg.data.offsetMs as number)).toBeCloseTo(MORNING_PHASE, 2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('builds a snowman by turns', async () => {
+      let now = Date.now();
+      const spy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      const built = jest.fn();
+      bus.on('action.performed', built);
+      try {
+        const step = async (who: WebSocket, stage: number, site = 'solang_meadow') => {
+          now += 1000;
+          const before = sFemale.sent.length + sMale.sent.length;
+          await gateway.handleAction(who, { data: { action: 'snowman', site, stage } });
+          return sFemale.sent.length + sMale.sent.length > before;
+        };
+        expect(await step(male, 2)).toBe(false);
+        expect(await step(male, 1, 'nowhere')).toBe(false);
+        expect(await step(male, 1)).toBe(true);
+        expect(await step(male, 2)).toBe(false); // not your turn
+        for (let stage = 2; stage <= SNOWMAN_STEPS.length; stage++) {
+          expect(await step(stage % 2 ? male : female, stage)).toBe(true);
+        }
+        expect(await step(male, SNOWMAN_STEPS.length + 1)).toBe(false);
+        expect(built).toHaveBeenCalledWith(expect.objectContaining({ stat: 'snowmenBuilt' }));
+        expect(lastOf(sFemale, WS_EVENTS.PLAYER_ACTION)?.data).toMatchObject({
+          action: 'snowman',
+          site: 'solang_meadow',
+          stage: SNOWMAN_STEPS.length,
+        });
+      } finally {
+        spy.mockRestore();
       }
     });
   });

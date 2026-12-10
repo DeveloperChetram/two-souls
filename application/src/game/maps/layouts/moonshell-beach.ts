@@ -116,6 +116,12 @@ export const MOONSHELL_BEACH: MapLayout = {
   entries: {
     dock: { at: [21, 4], dir: 'down' },
   },
+  markers: [
+    { at: [22.5, 3.3], icon: 'boat', name: 'Rowboat to the Lovers’ Pier' },
+    { at: [21, 9.5], icon: 'camera', name: 'Moonshell Pier' },
+    { at: [26, 14], icon: 'couple', name: 'Sandcastle' },
+    { at: [21, 23], icon: 'star', name: 'Beach Promenade' },
+  ],
   portals: [
     {
       id: 'boat',

@@ -33,6 +33,13 @@ export interface ActionDef {
   cooldownMs?: number;
 }
 
+/** Quilt themes for the homestay bed (PLAYER_ACTION `decor`). */
+export const QUILT_THEMES = ['rose', 'pine', 'sky', 'honey'] as const;
+export type QuiltTheme = (typeof QUILT_THEMES)[number];
+export function isQuiltTheme(v: unknown): v is QuiltTheme {
+  return typeof v === 'string' && (QUILT_THEMES as readonly string[]).includes(v);
+}
+
 const NEAR = MOVEMENT_CONSTANTS.NEAR_DIST;
 const NEAR_FAR = MOVEMENT_CONSTANTS.NEAR_FAR_DIST;
 
@@ -53,6 +60,12 @@ export const ACTIONS = [
   { id: 'photo', stat: 'photosTaken' },
   { id: 'star_wish', event: 'shooting_stars', stat: 'starWishes', cooldownMs: 3500 },
   { id: 'lantern', event: 'lantern_festival', stat: 'lanternsReleased', cooldownMs: 3500 },
+  // Himachal: snowball fights, snowmen built together, café orders.
+  { id: 'snowball', cooldownMs: 450 },
+  { id: 'snowball_hit', stat: 'snowballHits', cooldownMs: 300 },
+  { id: 'snowman', requiresPartner: true, maxPartnerDist: NEAR_FAR + 90, cooldownMs: 700 },
+  { id: 'order', cooldownMs: 800 },
+  { id: 'decor', cooldownMs: 500 },
 ] as const satisfies readonly ActionDef[];
 
 export type ActionId = (typeof ACTIONS)[number]['id'];

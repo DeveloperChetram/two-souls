@@ -5,6 +5,11 @@ import {
   type ActionId,
   FLOWER_KIND_IDS,
   isFlowerKind,
+  isQuiltTheme,
+  isSnowmanSite,
+  MAP_BY_ID,
+  mapIdAt,
+  SNOWMAN_STEPS,
 } from '../../../../shared/content';
 import { PlayerRole } from '../../../../shared/events';
 import { clamp, isFiniteNumber } from '../../utils/sanitize';
@@ -41,6 +46,10 @@ export interface ActionDeps {
 }
 
 const FLOWER_REGROW_MS = 120000;
+/** Farthest a snowball can be thrown (px). */
+const SNOWBALL_RANGE = 240;
+/** Café orders the client can show (application/src/game/features/cafe.ts). */
+const CAFE_ITEMS = new Set(['chai', 'coffee', 'cocoa', 'maggi', 'siddu', 'pie']);
 
 /**
  * One handler per action in shared/content/actions.ts; the Record type enforces that.
@@ -168,5 +177,53 @@ export function createActionHandlers(deps: ActionDeps): Record<ActionId, ActionH
     // World event actions: the gateway already checked that their event is running.
     star_wish: () => ({}),
     lantern: () => ({}),
+
+    // Snowball fights happen on snowy maps only; the throw is relayed for the partner to dodge.
+    snowball: ({ data: d, client }) => {
+      if (MAP_BY_ID[mapIdAt(client.x, client.y)].weather !== 'snow') return null;
+      if (!isFiniteNumber(d.tx) || !isFiniteNumber(d.ty)) return null;
+      const dx = d.tx - client.x;
+      const dy = d.ty - client.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) return null;
+      const k = Math.min(1, SNOWBALL_RANGE / len);
+      return {
+        x: Math.round(client.x),
+        y: Math.round(client.y),
+        tx: Math.round(client.x + dx * k),
+        ty: Math.round(client.y + dy * k),
+      };
+    },
+
+    // Sent by the player who got hit (they are the one who could have dodged).
+    snowball_hit: ({ partner, dist }) => (partner && dist <= SNOWBALL_RANGE + 60 ? {} : null),
+
+    // One step of a snowman, by turns: the gateway checked the partner is close by.
+    snowman: ({ data: d, client, room }) => {
+      if (!isSnowmanSite(d.site) || !isFiniteNumber(d.stage)) return null;
+      const cur = room.snowmen.get(d.site) ?? { stage: 0, last: null };
+      if (cur.stage >= SNOWMAN_STEPS.length || Math.trunc(d.stage) !== cur.stage + 1) return null;
+      if (cur.last === client.role) return null;
+      const step = SNOWMAN_STEPS[cur.stage];
+      const next = {
+        stage: cur.stage + 1,
+        last: client.role,
+        scarf: step.id === 'scarf' ? client.role : cur.scarf,
+      };
+      room.snowmen.set(d.site, next);
+      if (next.stage === SNOWMAN_STEPS.length) {
+        bus.emit('action.performed', {
+          roomCode: client.room,
+          role: client.role,
+          action: 'snowman',
+          stat: 'snowmenBuilt',
+        });
+      }
+      return { site: d.site, stage: next.stage, last: client.role, scarf: next.scarf ?? null };
+    },
+
+    order: ({ data: d }) => (typeof d.item === 'string' && CAFE_ITEMS.has(d.item) ? { item: d.item } : null),
+
+    decor: ({ data: d }) => (isQuiltTheme(d.theme) ? { theme: d.theme } : null),
   };
 }

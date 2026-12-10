@@ -1,6 +1,6 @@
 import type { Player } from './player';
 import { clamp, lerp, mk } from './utils';
-import { DEFAULT_MAP_ID, type MapId } from '@shared/content';
+import { DAY_CYCLE_MS, dayPhase, DEFAULT_MAP_ID, type MapId } from '@shared/content';
 import { cameraBounds } from './maps/runtime';
 import { TS } from './world';
 
@@ -67,7 +67,7 @@ export function updateCamera(dt: number, tn: number, phase: string, me: Player |
   }
 }
 
-export const CYCLE = 10 * 60 * 1000;
+export const CYCLE = DAY_CYCLE_MS;
 export const SKY: ReadonlyArray<[number, number, number, number, number]> = [
   [0, 255, 255, 255, 0],
   [0.42, 255, 255, 255, 0],
@@ -79,8 +79,9 @@ export const SKY: ReadonlyArray<[number, number, number, number, number]> = [
   [1, 255, 255, 255, 0],
 ];
 
-export function sky(): { r: number; g: number; b: number; night: number } {
-  const p = (Date.now() % CYCLE) / CYCLE;
+/** Sky colour now; `offsetMs` is the room's clock offset (moves on after a night together). */
+export function sky(offsetMs = 0): { r: number; g: number; b: number; night: number } {
+  const p = dayPhase(Date.now(), offsetMs);
   for (let i = 1; i < SKY.length; i++) {
     if (p <= SKY[i][0]) {
       const a = SKY[i - 1];
