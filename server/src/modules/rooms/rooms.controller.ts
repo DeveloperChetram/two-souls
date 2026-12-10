@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
+import { RoomAuthGuard } from '../../common/guards/room-auth.guard';
 import { RoomsService } from './rooms.service';
 
 class CreateRoomDto {
@@ -23,15 +24,18 @@ export class RoomsController {
   constructor(private readonly roomsService: RoomsService) {}
 
   @Post()
-  createRoom(@Body() dto: CreateRoomConfigOrCreate) {
-    return this.roomsService.createOrGetRoom(dto);
+  async createRoom(@Body() dto: CreateRoomDto) {
+    const doc = await this.roomsService.createOrGetRoom(dto);
+    return { ok: true, roomCode: doc.roomCode };
   }
 
+  @UseGuards(RoomAuthGuard)
   @Get(':roomCode')
   getRoom(@Param('roomCode') roomCode: string) {
     return this.roomsService.getRoomInfo(roomCode);
   }
 
+  @UseGuards(RoomAuthGuard)
   @Patch(':roomCode/config')
   updateConfig(
     @Param('roomCode') roomCode: string,
@@ -40,5 +44,3 @@ export class RoomsController {
     return this.roomsService.updateRoomConfig(roomCode, dto.chatPersistence);
   }
 }
-
-type CreateRoomConfigOrCreate = CreateRoomDto;

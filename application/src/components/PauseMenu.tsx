@@ -134,6 +134,16 @@ export function PauseMenu({ snap }: PauseMenuProps) {
           <button
             type="button"
             className="btn"
+            id="mIntimate"
+            title="When off, tender-moment requests are declined automatically"
+            onClick={() => gameEngine.toggleIntimate()}
+          >
+            Tender moments: {snap.couple.intimateEnabled ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            className="btn"
             id="mPhoto"
             onClick={() => {
               gameEngine.closeMenu();

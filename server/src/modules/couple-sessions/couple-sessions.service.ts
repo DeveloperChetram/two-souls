@@ -5,6 +5,8 @@ import { CoupleSession, CoupleSessionDocument } from '../../schemas/couple-sessi
 import { cleanRoomCode, isValidRoomCode } from '../../utils/sanitize';
 import { PlayerRole } from '../../../../shared/events';
 
+const STAT_KEY = /^[a-zA-Z][a-zA-Z0-9]{0,39}$/;
+
 @Injectable()
 export class CoupleSessionsService {
   constructor(
@@ -35,7 +37,7 @@ export class CoupleSessionsService {
           preferences: { chatPersistence: true, musicBoxEnabled: true },
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
   }
 
@@ -65,26 +67,27 @@ export class CoupleSessionsService {
             : {}),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!updated) throw new NotFoundException('Couple session not found.');
     return updated;
   }
 
-  async incrementStat(
-    roomCode: string,
-    stat:
-      | 'heartsFound'
-      | 'flowersTogether'
-      | 'wishesMade'
-      | 'photosTaken'
-      | 'hugsCount'
-      | 'kissesCount'
-      | 'dancesCount',
-  ): Promise<void> {
-    await this.sessionModel.updateOne(
-      { roomCode },
-      { $inc: { [`stats.${stat}`]: 1 }, $set: { lastTogetherAt: new Date() } },
-    );
+  /**
+   * Increments a couple stat and returns its new value (null when the session
+   * does not exist). Stat names come from shared content; anything that is not
+   * a plain identifier is rejected so it can never address another field.
+   */
+  async incrementStat(roomCode: string, stat: string): Promise<number | null> {
+    if (!STAT_KEY.test(stat)) return null;
+    const doc = await this.sessionModel
+      .findOneAndUpdate(
+        { roomCode },
+        { $inc: { [`stats.${stat}`]: 1 }, $set: { lastTogetherAt: new Date() } },
+        { returnDocument: 'after', projection: { stats: 1 } },
+      )
+      .lean();
+    const value = (doc?.stats as Record<string, unknown> | undefined)?.[stat];
+    return typeof value === 'number' ? value : null;
   }
 }

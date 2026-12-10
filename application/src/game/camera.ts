@@ -1,6 +1,8 @@
 import type { Player } from './player';
 import { clamp, lerp, mk } from './utils';
-import { MH, MW, TS, World } from './world';
+import { DEFAULT_MAP_ID, type MapId } from '@shared/content';
+import { cameraBounds } from './maps/runtime';
+import { TS } from './world';
 
 export const VIEW = {
   s: 3,
@@ -32,10 +34,8 @@ export function resizeView(canvas: HTMLCanvasElement, ctx: CanvasRenderingContex
   cam.snap = true;
 }
 
-export function camBounds(area: number): [number, number, number, number] {
-  if (area < 0) return [0, 0, MW * TS, MH * TS];
-  const R = World.rooms[area];
-  return [R.rx * TS - TS, R.ry * TS - TS, (R.rx + R.w + 1) * TS, (R.ry + R.h + 1) * TS];
+export function camBounds(mapId: MapId): [number, number, number, number] {
+  return cameraBounds(mapId);
 }
 
 export function updateCamera(dt: number, tn: number, phase: string, me: Player | null): void {
@@ -43,17 +43,17 @@ export function updateCamera(dt: number, tn: number, phase: string, me: Player |
   const vh = VIEW.h / VIEW.s;
   let tx: number;
   let ty: number;
-  let area = -1;
+  let mapId: MapId = DEFAULT_MAP_ID;
   if (me && (phase === 'play' || phase === 'success')) {
     tx = me.x - vw / 2;
     ty = me.y - 14 - vh / 2;
-    area = me.area;
+    mapId = me.mapId;
   } else {
     const k = (tn / 1000) * 0.035;
     tx = 720 + Math.sin(k) * 420 - vw / 2;
     ty = 520 + Math.sin(k * 1.7) * 260 - vh / 2;
   }
-  const [x0, y0, x1, y1] = camBounds(area);
+  const [x0, y0, x1, y1] = camBounds(mapId);
   tx = x1 - x0 <= vw ? (x0 + x1) / 2 - vw / 2 : clamp(tx, x0, x1 - vw);
   ty = y1 - y0 <= vh ? (y0 + y1) / 2 - vh / 2 : clamp(ty, y0, y1 - vh);
   if (cam.snap) {

@@ -175,6 +175,14 @@ export function drawFxWorld(c: CanvasRenderingContext2D): void {
           c.fillStyle = '#f5c542';
           c.fillRect(x, y, 2, 2);
           break;
+        case 'lantern':
+          c.fillStyle = '#7a2a1e';
+          c.fillRect(x - 2, y - 4, 5, 1);
+          c.fillStyle = '#c0392b';
+          c.fillRect(x - 2, y - 3, 5, 6);
+          c.fillStyle = '#ffcf6b';
+          c.fillRect(x - 1, y - 2, 3, 4);
+          break;
       }
       c.globalAlpha = 1;
     } else if (o.type === 'ripple') {
@@ -204,10 +212,10 @@ export function drawFxWorld(c: CanvasRenderingContext2D): void {
         c.fillStyle = '#4f9a5a';
         c.fillRect(Math.round(x), Math.round(y), 1, 6);
         c.fillRect(Math.round(x) + 1, Math.round(y) + 3, 2, 1);
-        c.fillStyle = F.c;
+        c.fillStyle = F.color;
         c.fillRect(Math.round(x) - 2, Math.round(y) - 3, 5, 3);
         c.fillRect(Math.round(x) - 1, Math.round(y) - 4, 3, 5);
-        c.fillStyle = F.d;
+        c.fillStyle = F.shade;
         c.fillRect(Math.round(x), Math.round(y) - 3, 1, 2);
       }
       if (Math.random() < 0.35) {

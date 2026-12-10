@@ -1,6 +1,8 @@
-import { Controller, Get, Param } from '@nestjs/common';
+import { Controller, Get, Param, UseGuards } from '@nestjs/common';
+import { RoomAuthGuard } from '../../common/guards/room-auth.guard';
 import { QuestsService } from './quests.service';
 
+@UseGuards(RoomAuthGuard)
 @Controller('api/quests')
 export class QuestsController {
   constructor(private readonly questsService: QuestsService) {}
@@ -10,3 +12,10 @@ export class QuestsController {
     return this.questsService.getByRoom(roomCode);
   }
 }
+
+
+
+
+
+
+

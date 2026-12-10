@@ -34,14 +34,51 @@ export class QuestsService {
     };
     if (playerId) insertData.playerId = playerId;
 
-    const doc = await this.questModel
+    const doc = (await this.questModel
       .findOneAndUpdate(
         { roomCode },
         { $setOnInsert: insertData },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       )
-      .exec();
-    return doc as QuestProgressDocument;
+      .exec()) as QuestProgressDocument;
+    return (await this.syncNewQuests(doc)) ?? doc;
+  }
+
+  /**
+   * Adds quests that were added to shared content after this room was created, and
+   * updates targets that changed (only for quests still in progress).
+   * Each push is atomic and conditional, so concurrent joins never duplicate a quest.
+   * Returns the refreshed document, or null when nothing was missing.
+   */
+  private async syncNewQuests(doc: QuestProgressDocument): Promise<QuestProgressDocument | null> {
+    const known = new Set([
+      ...(doc.activeQuests ?? []).map((q) => q.questId),
+      ...(doc.completedQuests ?? []).map((q) => q.questId),
+    ]);
+    const current = createInitialActiveQuests();
+    const missing = current.filter((q) => !known.has(q.questId));
+    // Targets can grow with content (e.g. a new map adds a place to explore).
+    const retarget = current.filter((q) =>
+      (doc.activeQuests ?? []).some((a) => a.questId === q.questId && a.target !== q.target),
+    );
+    if (!missing.length && !retarget.length) return null;
+    for (const quest of retarget) {
+      await this.questModel.updateOne(
+        { roomCode: doc.roomCode, activeQuests: { $elemMatch: { questId: quest.questId, target: { $ne: quest.target } } } },
+        { $set: { 'activeQuests.$.target': quest.target, 'activeQuests.$.description': quest.description } },
+      );
+    }
+    for (const quest of missing) {
+      await this.questModel.updateOne(
+        {
+          roomCode: doc.roomCode,
+          'activeQuests.questId': { $ne: quest.questId },
+          'completedQuests.questId': { $ne: quest.questId },
+        },
+        { $push: { activeQuests: quest } },
+      );
+    }
+    return (await this.questModel.findOne({ roomCode: doc.roomCode }).exec()) as QuestProgressDocument;
   }
 
   async getByRoom(roomCodeRaw: string) {
