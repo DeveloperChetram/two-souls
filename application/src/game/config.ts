@@ -1,13 +1,12 @@
 import {
   CHAT_EMOJIS,
-  EMOTE_LIST,
   MOVEMENT_CONSTANTS,
   NETWORK_LIMITS,
   PROTOCOL_VERSION,
   QUICK_MESSAGES,
   ROOM_REGEX,
 } from '@shared/constants';
-import type { PlayerRole, Pose } from '@shared/events';
+import type { PlayerRole } from '@shared/events';
 
 export function getDefaultWsUrl(): string {
   const envUrl = import.meta.env.VITE_WS_URL;
@@ -48,17 +47,6 @@ export const CONFIG = {
 export const ROLE_LABEL: Record<PlayerRole, string> = {
   male: 'Him · Male',
   female: 'Her · Female',
-};
-
-export const EMOTES = EMOTE_LIST;
-export const EMOTE_BY_ID = Object.fromEntries(EMOTES.map((e) => [e.id, e])) as Record<
-  string,
-  (typeof EMOTES)[number]
->;
-export const POSE_FOR: Record<string, [Pose, number]> = {
-  wave: ['wave', 1600],
-  cry: ['cry', 2800],
-  laugh: ['laugh', 1600],
 };
 
 export const QUICK = QUICK_MESSAGES;

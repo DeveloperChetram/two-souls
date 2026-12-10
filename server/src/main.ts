@@ -11,6 +11,7 @@ import { TwoSoulsWsAdapter } from './modules/websocket/two-souls-ws.adapter';
 async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.set('trust proxy', 1);
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>('app.port') ?? 8080;

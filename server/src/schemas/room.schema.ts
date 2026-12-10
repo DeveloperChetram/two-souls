@@ -33,7 +33,7 @@ export class Room {
       {
         role: { type: String, enum: ['male', 'female'], required: true },
         name: { type: String, required: true },
-        clientId: { type: String, default: '' },
+        clientId: { type: String, default: '', select: false },
         online: { type: Boolean, default: false },
         lastSeen: { type: Date, default: Date.now },
       },

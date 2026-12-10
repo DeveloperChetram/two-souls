@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PlayerRole } from '@shared/events';
-import { CONFIG, ROOM_RE, WORDS } from '../game/config';
+import { CONFIG, ROOM_RE } from '../game/config';
 import { gameEngine } from '../game/engine';
 import { drawRolePreview } from '../game/renderer';
-import { cleanText, pick } from '../game/utils';
+import { cleanText } from '../game/utils';
 
 interface WelcomeScreenProps {
   welcomeMsg: string;
@@ -12,7 +12,12 @@ interface WelcomeScreenProps {
   connectBusy: boolean;
 }
 
-const randomRoom = () => `${pick(WORDS)}-${1000 + Math.floor(Math.random() * 9000)}`;
+const randomRoom = (): string => {
+  const bytes = new Uint8Array(8);
+  window.crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
+};
 
 function RolePreviewCard({
   role,
@@ -73,9 +78,11 @@ export function WelcomeScreen({
   const [room, setRoom] = useState(() => {
     const qs = new URLSearchParams(window.location.search);
     const hashRoom = new URLSearchParams(window.location.hash.slice(1)).get('room');
-    return (qs.get('room') || hashRoom || localStorage.getItem('ts_room') || randomRoom())
+    const savedRoom = localStorage.getItem('ts_room') || '';
+    const candidate = (qs.get('room') || hashRoom || (ROOM_RE.test(savedRoom) ? savedRoom : '') || randomRoom())
       .toLowerCase()
       .slice(0, 32);
+    return candidate;
   });
   const [wsUrl, setWsUrl] = useState(() => {
     const qs = new URLSearchParams(window.location.search);
@@ -157,7 +164,7 @@ export function WelcomeScreen({
               maxLength={32}
               autoComplete="off"
               spellCheck={false}
-              placeholder="e.g. rose-1234"
+              placeholder="e.g. a3f9-2c81-7d4b-9e01"
               value={room}
               onChange={(e) => {
                 setRoom(e.target.value);

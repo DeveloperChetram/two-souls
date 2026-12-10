@@ -1,34 +1,10 @@
-import {
-  COLLECTIBLE_FLOWER_COUNT,
-  COUPLE_QUESTS,
-  HIDDEN_HEART_COUNT,
-  TILE_SIZE,
-  WORLD_MAX_X,
-  WORLD_MAX_Y,
-} from '../../../shared/constants';
+import { COLLECTIBLE_FLOWER_COUNT, HIDDEN_HEART_COUNT, TILE_SIZE } from '../../../shared/constants';
+import { COUPLE_QUESTS, WORLD_MAX_X, WORLD_MAX_Y } from '../../../shared/content';
 
 export const SPAWN_POSITIONS = {
   male: { x: 616, y: 548 },
   female: { x: 664, y: 548 },
 } as const;
-
-export const VALID_FLOWER_KINDS = new Set(['rose', 'tulip', 'daisy', 'lavender']);
-
-export const VALID_ZONE_IDS = new Set([
-  'pier',
-  'bridge',
-  'square',
-  'hill',
-  'village',
-  'garden',
-  'clearing',
-  'woods',
-  'lake',
-  'meadow',
-  'cottage',
-  'bakery',
-  'library',
-]);
 
 export const WORLD_BOUNDS = {
   minX: 0,

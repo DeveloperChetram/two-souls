@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Patch } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsOptional } from 'class-validator';
+import { RoomAuthGuard } from '../../common/guards/room-auth.guard';
 import { CoupleSessionsService } from './couple-sessions.service';
 
 class UpdateSessionPrefsDto {
@@ -12,6 +13,7 @@ class UpdateSessionPrefsDto {
   musicBoxEnabled?: boolean;
 }
 
+@UseGuards(RoomAuthGuard)
 @Controller('api/sessions')
 export class CoupleSessionsController {
   constructor(private readonly coupleSessionsService: CoupleSessionsService) {}

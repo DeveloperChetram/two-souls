@@ -1,6 +1,8 @@
+import { EYES_CLOSED_POSES, FRONT_FACING_POSES, PARTNER_FACING_POSES } from '@shared/content';
 import type { Direction, PlayerRole, Pose } from '@shared/events';
 import { ell, now } from './utils';
-import { areaOf, type BenchObj } from './world';
+import { type MapId, mapIdAt } from '@shared/content';
+import type { BenchObj } from './world';
 
 export const PAL = {
   male: {
@@ -35,9 +37,6 @@ export const EYE = '#2d1e2f';
 export const BLUSH = '#f6a0ab';
 export const MOUTH = '#c4636b';
 export const TEAR = '#7cc7ff';
-export const FRONT_POSES = new Set<string>(['sit', 'dance', 'wave', 'cry', 'laugh']);
-export const POSES = new Set<string>(['sit', 'dance', 'wave', 'cry', 'laugh', 'hug', 'kiss']);
-export const DIRS = new Set<string>(['up', 'down', 'left', 'right']);
 
 export interface CharRenderState {
   dir?: Direction;
@@ -63,8 +62,8 @@ export function drawChar(
   const pose = st.pose || null;
   const pt = st.poseT || 0;
   let dir: Direction = st.dir || 'down';
-  if (pose && FRONT_POSES.has(pose)) dir = 'down';
-  if ((pose === 'hug' || pose === 'kiss') && st.face) dir = st.face;
+  if (pose && FRONT_FACING_POSES.has(pose)) dir = 'down';
+  if (pose && PARTNER_FACING_POSES.has(pose) && st.face) dir = st.face;
   const side = dir === 'left' || dir === 'right';
   const flip = dir === 'right';
   const back = dir === 'up';
@@ -85,6 +84,20 @@ export function drawChar(
   if (pose === 'laugh') b = Math.floor(pt * 9) % 2 ? -1 : 0;
   if (pose === 'wave') armsUp = 2;
   if (pose === 'kiss') ox += flip ? 1 : -1;
+  if (pose === 'cuddle') {
+    // Breathe slowly while holding each other.
+    b = Math.floor(pt * 1.4) % 2 ? -1 : 0;
+  }
+  if (pose === 'nuzzle') {
+    ox += flip ? 1 : -1;
+    b = Math.floor(pt * 3) % 2 ? -1 : 0;
+  }
+  if (pose === 'slowdance') {
+    // Both partners start together, so they sway in step.
+    const ph = Math.floor(pt * 1.5) % 4;
+    ox += [0, 1, 0, -1][ph];
+    b = ph % 2 ? -1 : 0;
+  }
   const sit = pose === 'sit';
   if (sit) b += 2;
 
@@ -93,7 +106,7 @@ export function drawChar(
     c.fillStyle = col;
     c.fillRect(flip ? ox - dx - w : ox + dx, oy + dy, w, h);
   };
-  const closed = st.blink || pose === 'kiss' || pose === 'laugh' || pose === 'cry' || pose === 'hug';
+  const closed = st.blink || (pose !== null && EYES_CLOSED_POSES.has(pose));
   const hy = -22 + b;
   const armCol = fem ? P.skin : P.top;
 
@@ -247,9 +260,22 @@ export function drawChar(
     if (closed) R(-4, hy + 5, 2, 1, EYE);
     else R(-3, hy + 4, 1, 2, EYE);
     R(-4, hy + 6, 2, 1, BLUSH);
+    if (pose === 'cuddle' || pose === 'nuzzle') R(-5, hy + 6, 3, 1, BLUSH);
     if (pose === 'hug') {
       R(-8, -12 + b, 6, 2, armCol);
       R(-10, -12 + b, 2, 2, P.skin);
+    } else if (pose === 'cuddle') {
+      // Both arms wrapped around the partner.
+      R(-8, -12 + b, 6, 2, armCol);
+      R(-10, -12 + b, 2, 2, P.skin);
+      R(-7, -9 + b, 5, 2, armCol);
+      R(-9, -9 + b, 2, 2, P.skin);
+    } else if (pose === 'slowdance') {
+      // One hand on the partner's shoulder, one at the waist.
+      R(-7, -13 + b, 5, 2, armCol);
+      R(-9, -14 + b, 2, 2, P.skin);
+      R(-6, -10 + b, 4, 2, armCol);
+      R(-8, -10 + b, 2, 2, P.skin);
     } else {
       const s = moving ? Math.round([0, 2, 0, -2][f] * (st.running ? 1.4 : 1)) : 0;
       R(-s, -12 + b, 2, 5, armCol);
@@ -312,8 +338,9 @@ export class Player {
     this.sitBench = null;
   }
 
-  get area(): number {
-    return areaOf(this.x, this.y);
+  /** The map this player is on (from the position, see shared/content/maps.ts). */
+  get mapId(): MapId {
+    return mapIdAt(this.x, this.y);
   }
 
   snapTo(x: number, y: number): void {

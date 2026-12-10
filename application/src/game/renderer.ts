@@ -4,17 +4,19 @@ import type { FloatingEmoji } from './effects';
 import { drawFxWorld } from './effects';
 import { drawChar, PAL, Player } from './player';
 import { ell, lerp, hash2, pxHeart, roundRect, wrapLines } from './utils';
+import { DEFAULT_MAP_ID, MAP_BY_ID, mapIdAt, mapRect, type WorldFxId } from '@shared/content';
+import { drawEventFx } from './systems/event-fx';
+import { minimapBase, minimapMapFor, minimapPosition } from './maps/runtime';
 import {
-  areaOf,
   FLOWER_KINDS,
   type Interactable,
-  MH,
-  MW,
+  roomOf,
   type SpritesBank,
   T,
   TS,
   World,
   tAt,
+  WH,
 } from './world';
 
 export interface RenderContextState {
@@ -30,6 +32,8 @@ export interface RenderContextState {
   emo: FloatingEmoji[];
   ground: HTMLCanvasElement;
   spr: SpritesBank;
+  /** Effects of the world events running on the player's map. */
+  eventFx: readonly WorldFxId[];
 }
 
 const toScreen = (x: number, y: number, rx: number, ry: number): [number, number] => [
@@ -38,7 +42,7 @@ const toScreen = (x: number, y: number, rx: number, ry: number): [number, number
 ];
 
 function drawHands(ctx: CanvasRenderingContext2D, tn: number, a: Player, b: Player): void {
-  if (a.area !== b.area) return;
+  if (a.mapId !== b.mapId) return;
   const d = Math.hypot(a.x - b.x, a.y - b.y);
   if (d > 110) return;
   const L = a.x <= b.x ? a : b;
@@ -79,7 +83,7 @@ function drawOverlays(
     state.partner &&
     state.partner.online &&
     state.partner.hasPos &&
-    state.partner.area === me.area
+    state.partner.mapId === me.mapId
   ) {
     players.push(state.partner);
   }
@@ -144,7 +148,7 @@ function drawOverlays(
   }
 
   for (const e of state.emo) {
-    if (!e.p.hasPos || e.p.area !== me.area || (!e.p.local && !e.p.online)) continue;
+    if (!e.p.hasPos || e.p.mapId !== me.mapId || (!e.p.local && !e.p.online)) continue;
     const k = (tn - e.t0) / 2200;
     const [px, py] = toScreen(e.p.x, e.p.y - e.p.z, rx, ry);
     const a = k < 0.08 ? k / 0.08 : 1 - Math.max(0, (k - 0.6) / 0.4);
@@ -159,7 +163,7 @@ function drawOverlays(
     c.globalAlpha = 1;
   }
 
-  if (state.carved && me.area < 0 && World.loveTree) {
+  if (state.carved && me.mapId === 'valley' && World.loveTree) {
     const t = World.loveTree;
     if (Math.hypot(me.x - t.x, me.y - t.y) < 70) {
       const [px, py] = toScreen(t.x, t.y - 24, rx, ry);
@@ -193,7 +197,7 @@ function drawOverlays(
   }
 
   const P = state.partner;
-  if (P && P.online && P.hasPos && P.area === me.area) {
+  if (P && P.online && P.hasPos && P.mapId === me.mapId) {
     const [px, py] = toScreen(P.x, P.y - 12, rx, ry);
     const m = 34 * d;
     if (px < 0 || py < 0 || px > VIEW.w || py > VIEW.h) {
@@ -247,8 +251,10 @@ export function renderWorld(
   const cx = rx / s;
   const cy = ry / s;
   const showPlayers = Boolean(state.me && (state.phase === 'play' || state.phase === 'success'));
-  const area = showPlayers && state.me ? state.me.area : -1;
-  const outdoors = area < 0;
+  const mapId = showPlayers && state.me ? state.me.mapId : DEFAULT_MAP_ID;
+  const map = MAP_BY_ID[mapId];
+  const outdoors = map.kind === 'outdoor';
+  const room = roomOf(mapId);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = '#2b1f2e';
@@ -257,10 +263,15 @@ export function renderWorld(
   ctx.imageSmoothingEnabled = false;
   ctx.save();
 
-  if (!outdoors) {
-    const R = World.rooms[area];
+  // Only the current map is visible (the valley, the original world, is never clipped).
+  if (room) {
     ctx.beginPath();
-    ctx.rect(R.rx * TS, R.ry * TS, R.w * TS, R.h * TS);
+    ctx.rect(room.rx * TS, room.ry * TS, room.w * TS, room.h * TS);
+    ctx.clip();
+  } else if (mapId !== DEFAULT_MAP_ID) {
+    const r = mapRect(map);
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
   }
 
@@ -273,7 +284,7 @@ export function renderWorld(
   const tx0 = Math.floor(cx / TS);
   const ty0 = Math.floor(cy / TS);
   const tx1 = Math.ceil((cx + vw) / TS);
-  const ty1 = Math.min(MH, Math.ceil((cy + vh) / TS));
+  const ty1 = Math.min(WH, Math.ceil((cy + vh) / TS));
   const tsec = tn / 1000;
   ctx.fillStyle = 'rgba(235,250,255,.75)';
   for (let ty = ty0; ty < ty1; ty++) {
@@ -291,7 +302,7 @@ export function renderWorld(
       );
     }
   }
-  if (outdoors) drawSwans(ctx, tn);
+  if (mapId === 'valley') drawSwans(ctx, tn);
 
   for (const f of World.flowers) {
     if (f.picked || f.x < cx - 10 || f.x > cx + vw + 10 || f.y < cy - 10 || f.y > cy + vh + 14) continue;
@@ -305,18 +316,18 @@ export function renderWorld(
     ctx.fillRect(f.x + 1, y - 3, 2, 1);
     ctx.fillRect(f.x - 2, y - 2, 2, 1);
     if (f.kind === 'lavender') {
-      ctx.fillStyle = F.c;
+      ctx.fillStyle = F.color;
       for (let i = 0; i < 4; i++) ctx.fillRect(x - (i % 2), y - 7 - i * 2, 2, 2);
-      ctx.fillStyle = F.d;
+      ctx.fillStyle = F.shade;
       ctx.fillRect(x, y - 13, 1, 2);
     } else {
-      ctx.fillStyle = F.c;
+      ctx.fillStyle = F.color;
       ctx.fillRect(x - 2, y - 9, 5, 3);
       ctx.fillRect(x - 1, y - 10, 3, 5);
-      ctx.fillStyle = F.d;
+      ctx.fillStyle = F.shade;
       ctx.fillRect(x, y - 8, 1, 1);
       if (f.kind === 'tulip') {
-        ctx.fillStyle = F.c;
+        ctx.fillStyle = F.color;
         ctx.fillRect(x - 2, y - 11, 1, 2);
         ctx.fillRect(x + 2, y - 11, 1, 2);
       }
@@ -329,7 +340,7 @@ export function renderWorld(
 
   if (showPlayers && state.me) {
     for (const h of World.hearts) {
-      if (h.found || areaOf(h.x, h.y) !== area) continue;
+      if (h.found || mapIdAt(h.x, h.y) !== mapId) continue;
       const d = Math.hypot(h.x - state.me.x, h.y - state.me.y);
       const a = Math.min(1, Math.max(0.1, 1 - (d - 30) / 80));
       ctx.globalAlpha = a * (0.75 + Math.sin(tsec * 4 + h.id) * 0.25);
@@ -351,7 +362,9 @@ export function renderWorld(
     list.push(state.me);
     if (state.partner && state.partner.online && state.partner.hasPos) list.push(state.partner);
   }
-  list.sort((a, b) => (a instanceof Player ? a.sortY() : a.y) - (b instanceof Player ? b.sortY() : b.y));
+  // Ground-layer objects (towels...) first, then everything by depth.
+  const sortKey = (e: SceneEntry) => (e instanceof Player ? e.sortY() : e.layer === 'ground' ? -Infinity : e.y);
+  list.sort((a, b) => sortKey(a) - sortKey(b));
   for (const o of list) {
     if (o instanceof Player) {
       drawChar(ctx, o.x, o.y, o.role, o.charState(tn));
@@ -423,8 +436,8 @@ export function renderWorld(
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
     }
-  } else {
-    const R = World.rooms[area];
+  } else if (room) {
+    const R = room;
     const fp = R.furn.find((f) => f.k === 'fireplace');
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = 0.18 + Math.sin(tn / 90) * 0.03 + Math.sin(tn / 37) * 0.02;
@@ -436,6 +449,7 @@ export function renderWorld(
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   }
+  if (showPlayers) drawEventFx(ctx, state.eventFx, { tn, night: state.skyNow.night, spr: state.spr });
   ctx.restore();
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -443,34 +457,49 @@ export function renderWorld(
   if (showPlayers) drawOverlays(ctx, tn, rx, ry, state);
 }
 
+/**
+ * Draws the minimap of the map the player is on (for an interior: the map its door
+ * is on). The map image is scaled to fit the canvas; players on another map show at
+ * the way in to where they are (e.g. the house door), when there is one.
+ */
 export function drawMinimap(
   canvas: HTMLCanvasElement,
-  miniBase: HTMLCanvasElement,
   tn: number,
   me: Player | null,
   partner: Player | null,
 ): void {
   const c = canvas.getContext('2d');
   if (!c || !me) return;
+  const view = minimapMapFor(me.mapId);
+  const base = minimapBase(view);
+  const f = Math.min(canvas.width / base.width, canvas.height / base.height);
+  const offX = Math.round((canvas.width - base.width * f) / 2);
+  const offY = Math.round((canvas.height - base.height * f) / 2);
+  const origin = mapRect(view);
+  // 2 minimap px per 16 world px = 1/8, then scaled to the canvas.
+  const toMini = (x: number, y: number): [number, number] => [
+    Math.round(((x - origin.x) / 8) * f + offX),
+    Math.round(((y - origin.y) / 8) * f + offY),
+  ];
   c.imageSmoothingEnabled = false;
-  c.drawImage(miniBase, 0, 0);
+  if (offX || offY) {
+    c.fillStyle = '#2b1f2e';
+    c.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  c.drawImage(base, offX, offY, Math.round(base.width * f), Math.round(base.height * f));
   const vw = VIEW.w / VIEW.s;
   const vh = VIEW.h / VIEW.s;
-  const inside = me.area >= 0;
+  const inside = me.mapId !== view.id;
   if (!inside) {
+    const [x, y] = toMini(cam.x, cam.y);
     c.strokeStyle = 'rgba(74,44,74,.55)';
     c.lineWidth = 1;
-    c.strokeRect(
-      Math.round(cam.x / 8) + 0.5,
-      Math.round(cam.y / 8) + 0.5,
-      Math.round(vw / 8),
-      Math.round(vh / 8),
-    );
+    c.strokeRect(x + 0.5, y + 0.5, Math.round((vw / 8) * f), Math.round((vh / 8) * f));
   }
   const dot = (p: Player, col: string) => {
-    const pos = p.area >= 0 ? World.rooms[p.area].door : p;
-    const x = Math.round(pos.x / 8);
-    const y = Math.round(pos.y / 8);
+    const pos = minimapPosition(p, view.id);
+    if (!pos) return;
+    const [x, y] = toMini(pos.x, pos.y);
     c.fillStyle = '#4a2c4a';
     c.fillRect(x - 3, y - 3, 6, 6);
     c.fillStyle = col;
@@ -479,9 +508,10 @@ export function drawMinimap(
   if (partner && partner.online && partner.hasPos) dot(partner, PAL[partner.role].top);
   if (Math.floor(tn / 400) % 2 || !inside) dot(me, PAL[me.role].top);
   for (const h of World.hearts) {
-    if (h.found && h.y < MH * TS) {
+    if (h.found && mapIdAt(h.x, h.y) === view.id) {
+      const [x, y] = toMini(h.x, h.y);
       c.fillStyle = '#ff5c8a';
-      c.fillRect(Math.round(h.x / 8) - 1, Math.round(h.y / 8) - 1, 2, 2);
+      c.fillRect(x - 1, y - 1, 2, 2);
     }
   }
 }

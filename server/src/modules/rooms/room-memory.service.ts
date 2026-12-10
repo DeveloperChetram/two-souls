@@ -1,13 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { WebSocket } from 'ws';
 import {
-  MAP_HEIGHT_TILES,
-  TILE_SIZE,
+  DEFAULT_MAP_ID,
+  type MapId,
+  mapIdAt,
+  placeAt,
   WORLD_MAX_X,
   WORLD_MAX_Y,
-} from '../../../../shared/constants';
+} from '../../../../shared/content';
+import type { CoupleActionId } from '../../../../shared/content';
 import { Direction, PlayerRole, Pose } from '../../../../shared/events';
 import { SPAWN_POSITIONS } from '../../utils/world-data';
+import { hashReconnectToken, verifyReconnectToken } from '../../utils/auth';
 import { clamp } from '../../utils/sanitize';
 
 export interface ActiveClient {
@@ -16,6 +20,7 @@ export interface ActiveClient {
   role: PlayerRole | null;
   name: string | null;
   clientId: string;
+  reconnectTokenHash: Buffer | null;
   playerId?: string;
   seen: number;
   win: number;
@@ -27,7 +32,32 @@ export interface ActiveClient {
   moving: boolean;
   running: boolean;
   pose: Pose | null;
-  area: number;
+  /** Map the player is on (derived from the position). */
+  mapId: MapId;
+}
+
+export interface PendingCoupleRequest {
+  id: string;
+  action: CoupleActionId;
+  from: PlayerRole;
+  expiresAt: number;
+  timer: NodeJS.Timeout;
+}
+
+export interface ActiveCoupleAction {
+  id: string;
+  action: CoupleActionId;
+  initiator: PlayerRole;
+  endsAt: number;
+  timer: NodeJS.Timeout;
+}
+
+/** In-memory couple-action state (see modules/websocket/couple-actions.ts). Never persisted. */
+export interface RoomCoupleState {
+  pending: PendingCoupleRequest | null;
+  active: ActiveCoupleAction | null;
+  /** Per role: no new request before this time (after a decline). */
+  cooldownUntil: Partial<Record<PlayerRole, number>>;
 }
 
 export interface ActiveRoom {
@@ -44,46 +74,20 @@ export interface ActiveRoom {
     hearts: number;
   };
   visitedPlaces: Set<string>;
+  couple: RoomCoupleState;
   chatPersistence: boolean;
   lastActivity: number;
 }
 
-const ZONES = [
-  { id: 'pier', x: 48, y: 43, w: 13, h: 6 },
-  { id: 'bridge', x: 56, y: 27, w: 12, h: 8 },
-  { id: 'square', x: 33, y: 24, w: 15, h: 15 },
-  { id: 'hill', x: 30, y: 0, w: 20, h: 12 },
-  { id: 'village', x: 2, y: 18, w: 33, h: 17 },
-  { id: 'garden', x: 72, y: 17, w: 21, h: 28 },
-  { id: 'clearing', x: 10, y: 44, w: 12, h: 9 },
-  { id: 'woods', x: 0, y: 35, w: 33, h: 29 },
-  { id: 'lake', x: 44, y: 40, w: 40, h: 24 },
-  { id: 'meadow', x: 0, y: 0, w: 96, h: 64 },
-] as const;
-
-const ROOM_IDS = ['cottage', 'bakery', 'library'] as const;
-
-export function areaOf(x: number, y: number): number {
-  return y < MAP_HEIGHT_TILES * TILE_SIZE ? -1 : clamp(Math.floor(x / (18 * TILE_SIZE)), 0, 2);
-}
-
 export function zoneIdAt(x: number, y: number): string {
-  const area = areaOf(x, y);
-  if (area >= 0) return ROOM_IDS[area];
-  const tx = x / TILE_SIZE;
-  const ty = y / TILE_SIZE;
-  for (const z of ZONES) {
-    if (tx >= z.x && tx < z.x + z.w && ty >= z.y && ty < z.y + z.h) {
-      return z.id;
-    }
-  }
-  return 'meadow';
+  return placeAt(x, y).id;
 }
 
 @Injectable()
 export class RoomMemoryService {
   private readonly rooms = new Map<string, ActiveRoom>();
   private readonly socketMap = new Map<WebSocket, ActiveClient>();
+  private readonly tokenMap = new Map<string, ActiveClient>();
 
   createClient(socket: WebSocket): ActiveClient {
     const client: ActiveClient = {
@@ -92,6 +96,7 @@ export class RoomMemoryService {
       role: null,
       name: null,
       clientId: '',
+      reconnectTokenHash: null,
       seen: Date.now(),
       win: 0,
       count: 0,
@@ -102,7 +107,7 @@ export class RoomMemoryService {
       moving: false,
       running: false,
       pose: null,
-      area: -1,
+      mapId: DEFAULT_MAP_ID,
     };
     this.socketMap.set(socket, client);
     return client;
@@ -112,7 +117,34 @@ export class RoomMemoryService {
     return this.socketMap.get(socket);
   }
 
+  setReconnectTokenHash(client: ActiveClient, tokenHash: Buffer): void {
+    this.clearReconnectToken(client);
+    client.reconnectTokenHash = tokenHash;
+    this.tokenMap.set(tokenHash.toString('hex'), client);
+  }
+
+  clearReconnectToken(client: ActiveClient): void {
+    if (client.reconnectTokenHash) {
+      this.tokenMap.delete(client.reconnectTokenHash.toString('hex'));
+      client.reconnectTokenHash = null;
+    }
+  }
+
+  findClientByToken(token: string): ActiveClient | undefined {
+    if (!token || token.length < 32 || token.length > 128) return undefined;
+    const hex = hashReconnectToken(token).toString('hex');
+    const client = this.tokenMap.get(hex);
+    if (!client || client.closed || !verifyReconnectToken(token, client.reconnectTokenHash)) {
+      return undefined;
+    }
+    return client;
+  }
+
   removeClientRecord(socket: WebSocket): void {
+    const client = this.socketMap.get(socket);
+    if (client) {
+      this.clearReconnectToken(client);
+    }
     this.socketMap.delete(socket);
   }
 
@@ -128,6 +160,7 @@ export class RoomMemoryService {
         holding: false,
         stats: { picked: 0, together: 0, wishes: 0, hearts: 0 },
         visitedPlaces: new Set<string>(['meadow']),
+        couple: { pending: null, active: null, cooldownUntil: {} },
         chatPersistence,
         lastActivity: Date.now(),
       };
@@ -143,6 +176,8 @@ export class RoomMemoryService {
   deleteRoomIfEmpty(roomCode: string): void {
     const room = this.rooms.get(roomCode);
     if (room && room.clients.size === 0) {
+      if (room.couple.pending) clearTimeout(room.couple.pending.timer);
+      if (room.couple.active) clearTimeout(room.couple.active.timer);
       this.rooms.delete(roomCode);
     }
   }
@@ -172,7 +207,7 @@ export class RoomMemoryService {
     if (typeof moving === 'boolean') client.moving = moving;
     if (typeof running === 'boolean') client.running = running;
     if (pose !== undefined) client.pose = pose;
-    client.area = areaOf(client.x, client.y);
+    client.mapId = mapIdAt(client.x, client.y);
 
     const room = client.room ? this.rooms.get(client.room) : undefined;
     if (room) {
@@ -187,7 +222,7 @@ export class RoomMemoryService {
   }
 
   distanceBetween(a: ActiveClient, b: ActiveClient): number {
-    if (a.area !== b.area) return Infinity;
+    if (a.mapId !== b.mapId) return Infinity;
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
 

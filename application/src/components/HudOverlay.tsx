@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { EMOTES } from '../game/config';
+import { COUPLE_ACTIONS, EMOTES } from '@shared/content';
 import { gameEngine, type GameSnapshot } from '../game/engine';
 import { ChatPanel } from './ChatPanel';
 
@@ -165,6 +165,18 @@ export function HudOverlay({ snap }: HudOverlayProps) {
           title="Map (M)"
           onClick={() => gameEngine.toggleMap()}
         />
+
+        {snap.worldEvents.length > 0 && (
+          <div id="worldEvents" aria-live="polite">
+            {snap.worldEvents.map((e) => (
+              <div key={e.id} className="evChip panel" title={`${e.name} ${e.until}`}>
+                <span className="evIcon">{e.icon}</span>
+                <span className="evName">{e.name}</span>
+                <span className="evUntil">{e.until}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {snap.zoneBanner && (
@@ -183,6 +195,49 @@ export function HudOverlay({ snap }: HudOverlayProps) {
       </div>
 
       {snap.netBanner && <div id="netBanner">{snap.netBanner}</div>}
+
+      <div id="moment" className={snap.couple.momentFade ? 'on' : ''} aria-hidden="true" />
+
+      {snap.couple.incoming && (
+        <div id="coupleAsk" className="panel" key={snap.couple.incoming.id} role="dialog">
+          <div className="ask-text">
+            <span className="ask-icon">{snap.couple.incoming.icon}</span>
+            {snap.couple.incoming.text}
+          </div>
+          <div className="ask-btns">
+            <button type="button" className="btn primary" onClick={() => gameEngine.respondCouple(true)}>
+              Yes {!snap.isTouch && <kbd>Y</kbd>}
+            </button>
+            <button type="button" className="btn" onClick={() => gameEngine.respondCouple(false)}>
+              Not now {!snap.isTouch && <kbd>N</kbd>}
+            </button>
+          </div>
+          <div
+            className="ask-timer"
+            style={{
+              animationDuration: `${Math.max(0, snap.couple.incoming.expiresAt - Date.now())}ms`,
+            }}
+          />
+        </div>
+      )}
+
+      {(snap.couple.outgoing || snap.couple.active) && (
+        <div id="coupleStatus" className="panel">
+          {snap.couple.active ? (
+            <span>
+              {snap.couple.active.icon} {snap.couple.active.name}
+              <small> · move to stop</small>
+            </span>
+          ) : (
+            <span>
+              {snap.couple.outgoing!.icon} Waiting for {snap.partnerName}…
+            </span>
+          )}
+          <button type="button" title="Stop" onClick={() => gameEngine.cancelCouple()}>
+            ✕
+          </button>
+        </div>
+      )}
 
       <ChatPanel
         open={snap.chatOpen}
@@ -211,7 +266,7 @@ export function HudOverlay({ snap }: HudOverlayProps) {
             title={`${em.name} (${(i + 1) % 10})`}
             onClick={() => gameEngine.doEmote(em.id)}
           >
-            {em.e}
+            {em.icon}
           </button>
         ))}
         <span className="sep" />
@@ -224,6 +279,21 @@ export function HudOverlay({ snap }: HudOverlayProps) {
         >
           🤝
         </button>
+        <span className="tb-break" />
+        {COUPLE_ACTIONS.filter((a) => a.category !== 'intimate' || snap.couple.intimateEnabled).map(
+          (a) => (
+            <button
+              key={a.id}
+              type="button"
+              title={a.consent ? `${a.name} (asks ${snap.partnerName})` : a.name}
+              data-couple={a.id}
+              className={snap.couple.active?.action === a.id ? 'on' : ''}
+              onClick={() => gameEngine.requestCouple(a.id)}
+            >
+              {a.icon}
+            </button>
+          ),
+        )}
       </div>
 
       <div id="mobile">
