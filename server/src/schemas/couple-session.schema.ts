@@ -38,7 +38,8 @@ export class CoupleSession {
       dancesCount: 0,
     }),
   })
-  stats!: {
+  /** Known stats plus any stat declared in shared content (`stat` on actions). */
+  stats!: Record<string, number> & {
     heartsFound: number;
     flowersTogether: number;
     wishesMade: number;

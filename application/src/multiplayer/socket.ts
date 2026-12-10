@@ -19,7 +19,7 @@ export class SocketClient {
   room = '';
   name = '';
   role: PlayerRole = 'male';
-  clientId = '';
+  reconnectToken = '';
   status: NetStatus = 'idle';
   everJoined = false;
   wantOpen = false;
@@ -37,6 +37,24 @@ export class SocketClient {
     this.cb = cb;
   }
 
+  private tokenKey(): string {
+    return `ts_rt_${this.room}_${this.role}`;
+  }
+
+  setReconnectToken(token: string): void {
+    this.reconnectToken = token;
+    if (this.room && token) {
+      sessionStorage.setItem(this.tokenKey(), token);
+    }
+  }
+
+  clearReconnectToken(): void {
+    if (this.room) {
+      sessionStorage.removeItem(this.tokenKey());
+    }
+    this.reconnectToken = '';
+  }
+
   start(url: string, room: string, name: string, role: PlayerRole): void {
     this.url = url;
     this.room = room;
@@ -46,10 +64,7 @@ export class SocketClient {
     this.attempts = 0;
     this.wantOpen = true;
     this.noReply = false;
-    this.clientId =
-      sessionStorage.getItem('ts_cid') ||
-      `c_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
-    sessionStorage.setItem('ts_cid', this.clientId);
+    this.reconnectToken = sessionStorage.getItem(this.tokenKey()) || '';
     this.open();
   }
 
@@ -72,7 +87,7 @@ export class SocketClient {
       this.send(WS_EVENTS.JOIN_ROOM, {
         name: this.name,
         role: this.role,
-        clientId: this.clientId,
+        ...(this.reconnectToken ? { reconnectToken: this.reconnectToken } : {}),
         version: CONFIG.PROTOCOL_VERSION,
       });
       this.joinTimer = setTimeout(() => {
@@ -222,6 +237,7 @@ export class SocketClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.status === 'joined') {
       this.send(WS_EVENTS.PLAYER_LEFT, {});
     }
+    this.clearReconnectToken();
     this.dropSocket();
     this.setStatus('idle');
   }

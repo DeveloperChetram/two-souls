@@ -10,20 +10,24 @@ import {
 } from '@nestjs/websockets';
 import { Types } from 'mongoose';
 import { WebSocket } from 'ws';
+import { NETWORK_LIMITS } from '../../../../shared/constants';
 import {
-  COLLECTIBLE_FLOWER_COUNT,
-  HIDDEN_HEART_COUNT,
-  MOVEMENT_CONSTANTS,
-  NETWORK_LIMITS,
-  VALID_ACTIONS,
-  VALID_DIRS,
-  VALID_EMOTES,
-  VALID_POSES,
-} from '../../../../shared/constants';
+  ACTION_BY_ID,
+  DEFAULT_MAP_ID,
+  isActionId,
+  isDirection,
+  isEmoteId,
+  isOutfitId,
+  isPose,
+} from '../../../../shared/content';
 import { Direction, PlayerRole, Pose, WS_EVENTS } from '../../../../shared/events';
 import {
+  generateReconnectToken,
+  hashReconnectToken,
+  verifyReconnectToken,
+} from '../../utils/auth';
+import {
   clamp,
-  cleanClientId,
   cleanName,
   cleanRoomCode,
   cleanText,
@@ -31,21 +35,23 @@ import {
   isValidRole,
   isValidRoomCode,
 } from '../../utils/sanitize';
-import { SPAWN_POSITIONS, VALID_FLOWER_KINDS } from '../../utils/world-data';
+import { SPAWN_POSITIONS } from '../../utils/world-data';
 import { ChatService } from '../chat/chat.service';
 import { CoupleSessionsService } from '../couple-sessions/couple-sessions.service';
+import { GameEventBus } from '../events/game-event-bus';
 import { InventoryService } from '../inventory/inventory.service';
 import { PlayersService } from '../players/players.service';
 import { QuestsService } from '../quests/quests.service';
 import { ActiveClient, RoomMemoryService } from '../rooms/room-memory.service';
 import { RoomsService } from '../rooms/rooms.service';
+import { WorldEventsService } from '../world-events/world-events.service';
+import { type ActionHandler, createActionHandlers } from './action-handlers';
+import { CoupleActionManager } from './couple-actions';
 
 interface WsPayload {
   room?: unknown;
   data?: Record<string, unknown>;
 }
-
-const FLOWER_KIND_FALLBACK = ['rose', 'tulip', 'daisy', 'lavender'] as const;
 
 @Injectable()
 @WebSocketGateway({ maxPayload: NETWORK_LIMITS.MAX_MSG_BYTES })
@@ -56,6 +62,11 @@ export class GameGateway
   private readonly maxPerSec: number;
   private readonly idleTimeoutMs: number;
   private idleInterval?: NodeJS.Timeout;
+  private unsubscribeWorldEvents?: () => void;
+  /** Last time each client performed each action with a `cooldownMs`. */
+  private readonly actionCooldowns = new WeakMap<ActiveClient, Map<string, number>>();
+  private readonly actionHandlers: Record<string, ActionHandler>;
+  private readonly coupleActions: CoupleActionManager;
 
   constructor(
     private readonly roomMemory: RoomMemoryService,
@@ -66,14 +77,36 @@ export class GameGateway
     private readonly questsService: QuestsService,
     private readonly chatService: ChatService,
     private readonly configService: ConfigService,
+    private readonly bus: GameEventBus,
+    private readonly worldEvents: WorldEventsService,
   ) {
     this.maxPerSec =
       this.configService.get<number>('app.wsMaxMsgPerSec') ?? NETWORK_LIMITS.MAX_MSG_PER_SEC;
     this.idleTimeoutMs =
       this.configService.get<number>('app.wsIdleTimeoutMs') ?? NETWORK_LIMITS.IDLE_TIMEOUT_MS;
+    this.actionHandlers = createActionHandlers({
+      roomsService,
+      inventoryService,
+      coupleSessionsService,
+      bus,
+      logger: this.logger,
+    });
+    this.coupleActions = new CoupleActionManager({
+      roomMemory,
+      bus,
+      send: (client, type, data, room, from) => this.send(client, type, data, room, from),
+      logger: this.logger,
+    });
   }
 
   onModuleInit(): void {
+    this.unsubscribeWorldEvents = this.bus.on('world.events.changed', ({ active, started }) => {
+      for (const client of this.roomMemory.getAllClients()) {
+        if (client.room && client.role) {
+          this.send(client, WS_EVENTS.WORLD_EVENT_STATE, { active, started }, client.room);
+        }
+      }
+    });
     this.idleInterval = setInterval(() => {
       const now = Date.now();
       for (const client of this.roomMemory.getAllClients()) {
@@ -92,6 +125,7 @@ export class GameGateway
 
   onModuleDestroy(): void {
     if (this.idleInterval) clearInterval(this.idleInterval);
+    this.unsubscribeWorldEvents?.();
   }
 
   handleConnection(socket: WebSocket): void {
@@ -138,6 +172,7 @@ export class GameGateway
 
   private dropClient(client: ActiveClient): void {
     client.closed = true;
+    this.roomMemory.clearReconnectToken(client);
     const roomCode = client.room;
     const role = client.role;
     if (!roomCode || !role) return;
@@ -150,6 +185,7 @@ export class GameGateway
 
     room.clients.delete(role);
     room.holding = false;
+    this.coupleActions.onPlayerLeft(room, role);
 
     for (const partner of room.clients.values()) {
       this.send(
@@ -205,7 +241,7 @@ export class GameGateway
     const roomCode = cleanRoomCode(payload?.room);
     const name = cleanName(d.name);
     const role = d.role;
-    const clientId = cleanClientId(d.clientId);
+    const reconnectTokenInput = typeof d.reconnectToken === 'string' ? d.reconnectToken : '';
 
     if (!isValidRoomCode(roomCode)) {
       this.send(client, WS_EVENTS.ERROR, { message: 'Invalid room code.' });
@@ -254,8 +290,10 @@ export class GameGateway
     }
 
     const holder = activeRoom.clients.get(role);
-    if (holder && clientId && holder.clientId === clientId) {
+    if (holder && verifyReconnectToken(reconnectTokenInput, holder.reconnectTokenHash)) {
       activeRoom.clients.delete(role);
+      this.coupleActions.onPlayerLeft(activeRoom, role);
+      this.roomMemory.clearReconnectToken(holder);
       holder.closed = true;
       holder.room = null;
       try {
@@ -276,14 +314,16 @@ export class GameGateway
       return;
     }
 
+    const reconnectToken = generateReconnectToken();
     client.room = roomCode;
     client.role = role;
     client.name = name;
-    client.clientId = clientId;
+    client.clientId = '';
+    this.roomMemory.setReconnectTokenHash(client, hashReconnectToken(reconnectToken));
     client.x = SPAWN_POSITIONS[role].x;
     client.y = SPAWN_POSITIONS[role].y;
     client.dir = 'down';
-    client.area = -1;
+    client.mapId = DEFAULT_MAP_ID;
     activeRoom.clients.set(role, client);
     activeRoom.lastActivity = Date.now();
 
@@ -296,6 +336,7 @@ export class GameGateway
     }> = [];
     let playerInventoryFlowers: string[] = [];
     let playerGiftStats = { given: 0, received: 0 };
+    let coupleStats: Record<string, number> = {};
     let quests: unknown = null;
 
     try {
@@ -303,7 +344,6 @@ export class GameGateway
         name,
         role,
         roomCode,
-        clientId,
       });
       playerId = playerDoc._id;
       client.playerId = String(playerDoc._id);
@@ -313,10 +353,14 @@ export class GameGateway
           roomCode,
           role,
           name,
-          clientId,
+          '',
           activeRoom.clients.size,
         ),
-        this.coupleSessionsService.upsertMember(roomCode, role, name, playerDoc._id),
+        this.coupleSessionsService
+          .upsertMember(roomCode, role, name, playerDoc._id)
+          .then((session) => {
+            coupleStats = numericStats(session?.stats);
+          }),
         this.inventoryService
           .ensureInventory(roomCode, role, playerDoc._id)
           .then((inv) => {
@@ -357,6 +401,7 @@ export class GameGateway
         role,
         name,
         playerId: playerId ? String(playerId) : undefined,
+        reconnectToken,
         players,
         hydration: {
           carved: activeRoom.carved,
@@ -368,9 +413,13 @@ export class GameGateway
             received: playerGiftStats.received,
           },
           inventory: playerInventoryFlowers,
+          coupleStats,
           chatPersistence: activeRoom.chatPersistence,
           chatHistory,
           quests,
+          worldEvents: this.worldEvents.current(),
+          snowmen: Object.fromEntries(activeRoom.snowmen),
+          clockOffsetMs: activeRoom.clockOffsetMs,
         },
       },
       roomCode,
@@ -397,12 +446,11 @@ export class GameGateway
     const d = payload?.data ?? {};
     if (!isFiniteNumber(d.x) || !isFiniteNumber(d.y)) return;
 
-    const dir: Direction =
-      typeof d.dir === 'string' && VALID_DIRS.has(d.dir) ? (d.dir as Direction) : client.dir;
-    const pose: Pose | null =
-      typeof d.pose === 'string' && VALID_POSES.has(d.pose) ? (d.pose as Pose) : null;
+    const dir: Direction = isDirection(d.dir) ? d.dir : client.dir;
+    const pose: Pose | null = isPose(d.pose) ? d.pose : null;
     const moving = Boolean(d.moving);
     const running = Boolean(d.running);
+    client.outfit = isOutfitId(d.outfit) ? d.outfit : null;
 
     const newlyVisited = this.roomMemory.updatePosition(
       client,
@@ -421,9 +469,10 @@ export class GameGateway
       void Promise.all([
         this.roomsService.recordVisitedPlace(roomCode, newlyVisited),
         this.inventoryService.addLocationCollectible(roomCode, client.role, newlyVisited),
-        this.questsService.updateQuestProgress(roomCode, 'explore_world', count),
       ]).catch((err) => this.logger.error('Failed saving visited zone', err));
+      this.bus.emit('stat.changed', { roomCode, stat: 'placesVisited', value: count });
     }
+    this.coupleActions.checkDistance(client);
 
     const partner = this.roomMemory.getPartner(client);
     if (partner) {
@@ -436,6 +485,7 @@ export class GameGateway
         pose,
         pl: isFiniteNumber(d.pl) ? clamp(Math.round(d.pl), 0, 30000) : 0,
         face: d.face === 'left' || d.face === 'right' ? d.face : null,
+        outfit: client.outfit,
         ...(d.tp ? { tp: 1 } : {}),
       };
       this.send(partner, WS_EVENTS.PLAYER_MOVE, out, client.room, client.role);
@@ -448,7 +498,7 @@ export class GameGateway
     if (!client || !client.room || !client.role) return;
 
     const emote = payload?.data?.emote;
-    if (typeof emote !== 'string' || !VALID_EMOTES.has(emote)) return;
+    if (!isEmoteId(emote)) return;
 
     const partner = this.roomMemory.getPartner(client);
     if (partner) {
@@ -466,7 +516,10 @@ export class GameGateway
 
     const d = payload?.data ?? {};
     const action = d.action;
-    if (typeof action !== 'string' || !VALID_ACTIONS.has(action)) return;
+    if (!isActionId(action)) return;
+    const def = ACTION_BY_ID[action];
+    if (def.event && !this.worldEvents.isActive(def.event)) return;
+    if (def.cooldownMs && !this.takeActionCooldown(client, action, def.cooldownMs)) return;
 
     const roomCode = client.room;
     const room = this.roomMemory.getRoom(roomCode);
@@ -475,148 +528,53 @@ export class GameGateway
 
     const partner = this.roomMemory.getPartner(client);
     const dist = partner ? this.roomMemory.distanceBetween(client, partner) : Infinity;
-    let out: Record<string, unknown> = { action };
+    if (def.requiresPartner && (!partner || dist > (def.maxPartnerDist ?? Infinity))) return;
 
-    switch (action) {
-      case 'hug':
-      case 'kiss': {
-        if (!partner || dist > MOVEMENT_CONSTANTS.NEAR_DIST + 48) return;
-        if (!isFiniteNumber(d.mx) || !isFiniteNumber(d.my)) return;
-        if (d.left !== 'male' && d.left !== 'female') return;
-        out = { action, mx: d.mx, my: d.my, left: d.left };
-        void this.coupleSessionsService
-          .incrementStat(roomCode, action === 'hug' ? 'hugsCount' : 'kissesCount')
-          .catch(() => undefined);
-        break;
-      }
-      case 'hands': {
-        const on = Boolean(d.on);
-        if (on && (!partner || dist > MOVEMENT_CONSTANTS.NEAR_DIST + 56)) return;
-        room.holding = on && Boolean(partner);
-        out = { action: 'hands', on };
-        break;
-      }
-      case 'dance': {
-        const couple = Boolean(d.couple) && Boolean(partner) && dist <= MOVEMENT_CONSTANTS.NEAR_FAR_DIST + 50;
-        out = { action: 'dance', couple };
-        void this.coupleSessionsService.incrementStat(roomCode, 'dancesCount').catch(() => undefined);
-        break;
-      }
-      case 'rose': {
-        if (!partner || dist > MOVEMENT_CONSTANTS.NEAR_FAR_DIST + 50) return;
-        let kind =
-          typeof d.kind === 'string' && VALID_FLOWER_KINDS.has(d.kind) ? d.kind : 'rose';
-        try {
-          kind = await this.inventoryService.consumeAndGiftFlower(
-            roomCode,
-            client.role,
-            partner.role!,
-          );
-        } catch (err) {
-          this.logger.error('Failed flower gift persistence', err);
-        }
-        out = { action: 'rose', kind };
-        break;
-      }
-      case 'heart': {
-        if (!isFiniteNumber(d.id)) return;
-        const id = Math.trunc(d.id);
-        if (id < 0 || id >= HIDDEN_HEART_COUNT) return;
-        if (!room.foundHearts.has(id)) {
-          room.foundHearts.add(id);
-          room.stats.hearts = room.foundHearts.size;
-          void Promise.all([
-            this.roomsService.recordHeartFound(roomCode, id),
-            this.roomsService.syncHeartCount(roomCode, room.foundHearts.size),
-            this.inventoryService.addHeartCollectible(roomCode, client.role, id),
-            this.coupleSessionsService.incrementStat(roomCode, 'heartsFound'),
-            this.questsService.updateQuestProgress(
-              roomCode,
-              'find_hearts',
-              room.foundHearts.size,
-            ),
-          ]).catch((err) => this.logger.error('Failed heart persistence', err));
-        }
-        out = { action: 'heart', id };
-        break;
-      }
-      case 'pick': {
-        if (!isFiniteNumber(d.id)) return;
-        const id = Math.trunc(d.id);
-        if (id < 0 || id >= COLLECTIBLE_FLOWER_COUNT) return;
-        const now = Date.now();
-        const regrowAt = room.pickedFlowers.get(id) ?? 0;
-        if (regrowAt > now) return;
-        room.pickedFlowers.set(id, now + 120000);
-        room.stats.picked += 1;
-        room.stats.together += 1;
-        const kind =
-          typeof d.kind === 'string' && VALID_FLOWER_KINDS.has(d.kind)
-            ? d.kind
-            : FLOWER_KIND_FALLBACK[id % FLOWER_KIND_FALLBACK.length];
-        void Promise.all([
-          this.inventoryService.addFlower(roomCode, client.role, kind),
-          this.roomsService.recordFlowerPicked(roomCode),
-          this.coupleSessionsService.incrementStat(roomCode, 'flowersTogether'),
-          this.questsService.updateQuestProgress(roomCode, 'gather_bouquet', room.stats.together),
-        ]).catch((err) => this.logger.error('Failed flower pick persistence', err));
-        out = { action: 'pick', id };
-        break;
-      }
-      case 'carve': {
-        if (!room.carved) {
-          const maleClient = room.clients.get('male');
-          const femaleClient = room.clients.get('female');
-          const maleName = maleClient?.name || (client.role === 'male' ? client.name : 'Him');
-          const femaleName = femaleClient?.name || (client.role === 'female' ? client.name : 'Her');
-          room.carved = {
-            a: (maleName || 'Him').slice(0, 10),
-            b: (femaleName || 'Her').slice(0, 10),
-          };
-          void Promise.all([
-            this.roomsService.recordCarved(roomCode, room.carved),
-            this.questsService.updateQuestProgress(roomCode, 'carve_initials', 1),
-          ]).catch((err) => this.logger.error('Failed carve persistence', err));
-        }
-        out = { action: 'carve' };
-        break;
-      }
-      case 'wish': {
-        room.stats.wishes += 1;
-        void Promise.all([
-          this.roomsService.recordWish(roomCode),
-          this.coupleSessionsService.incrementStat(roomCode, 'wishesMade'),
-          this.questsService.updateQuestProgress(roomCode, 'fountain_wish', 1),
-        ]).catch((err) => this.logger.error('Failed wish persistence', err));
-        out = { action: 'wish' };
-        break;
-      }
-      case 'skip': {
-        if (!isFiniteNumber(d.x) || !isFiniteNumber(d.y)) return;
-        out = {
-          action: 'skip',
-          x: Math.round(d.x),
-          y: Math.round(d.y),
-          hops: isFiniteNumber(d.hops) ? clamp(Math.trunc(d.hops), 1, 6) : 1,
-        };
-        break;
-      }
-      case 'photo': {
-        void this.coupleSessionsService.incrementStat(roomCode, 'photosTaken').catch(() => undefined);
-        out = { action: 'photo' };
-        break;
-      }
-      case 'blowkiss':
-      case 'hop':
-      case 'piano': {
-        out = { action };
-        break;
-      }
-    }
+    const out = await this.actionHandlers[action]({
+      def,
+      data: d,
+      client: client as ActiveClient & { room: string; role: PlayerRole },
+      room,
+      partner: partner ?? null,
+      dist,
+    });
+    if (!out) return;
 
     if (partner) {
-      this.send(partner, WS_EVENTS.PLAYER_ACTION, out, roomCode, client.role);
+      this.send(partner, WS_EVENTS.PLAYER_ACTION, { ...out, action }, roomCode, client.role);
     }
+    this.bus.emit('action.performed', { roomCode, role: client.role, action, stat: def.stat });
+  }
+
+  /** True (and starts the cooldown) when the client may perform the action now. */
+  private takeActionCooldown(client: ActiveClient, action: string, cooldownMs: number): boolean {
+    let last = this.actionCooldowns.get(client);
+    if (!last) {
+      last = new Map();
+      this.actionCooldowns.set(client, last);
+    }
+    const t = Date.now();
+    if (t - (last.get(action) ?? -Infinity) < cooldownMs) return false;
+    last.set(action, t);
+    return true;
+  }
+
+  @SubscribeMessage(WS_EVENTS.COUPLE_REQUEST)
+  handleCoupleRequest(@ConnectedSocket() socket: WebSocket, @MessageBody() payload: WsPayload): void {
+    const client = this.consumeQuota(socket);
+    if (client) this.coupleActions.request(client, payload?.data ?? {});
+  }
+
+  @SubscribeMessage(WS_EVENTS.COUPLE_RESPONSE)
+  handleCoupleResponse(@ConnectedSocket() socket: WebSocket, @MessageBody() payload: WsPayload): void {
+    const client = this.consumeQuota(socket);
+    if (client) this.coupleActions.respond(client, payload?.data ?? {});
+  }
+
+  @SubscribeMessage(WS_EVENTS.COUPLE_CANCEL)
+  handleCoupleCancel(@ConnectedSocket() socket: WebSocket): void {
+    const client = this.consumeQuota(socket);
+    if (client) this.coupleActions.cancel(client);
   }
 
   @SubscribeMessage(WS_EVENTS.CHAT_MESSAGE)
@@ -677,10 +635,8 @@ export class GameGateway
 
     const d = payload?.data ?? {};
     if (isFiniteNumber(d.x) && isFiniteNumber(d.y)) {
-      const dir =
-        typeof d.dir === 'string' && VALID_DIRS.has(d.dir) ? (d.dir as Direction) : client.dir;
-      const pose =
-        typeof d.pose === 'string' && VALID_POSES.has(d.pose) ? (d.pose as Pose) : null;
+      const dir = isDirection(d.dir) ? d.dir : client.dir;
+      const pose = isPose(d.pose) ? d.pose : null;
       this.roomMemory.updatePosition(client, d.x, d.y, dir, false, false, pose);
     }
 
@@ -689,4 +645,15 @@ export class GameGateway
       this.send(partner, WS_EVENTS.GAME_STATE, d, client.room, client.role);
     }
   }
+}
+
+/** Couple stats as plain numbers, safe to send to the client. */
+function numericStats(stats: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (stats && typeof stats === 'object') {
+    for (const [k, v] of Object.entries(stats)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+  }
+  return out;
 }

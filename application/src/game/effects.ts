@@ -40,7 +40,21 @@ export interface ProjectileFx {
   age: number;
 }
 
-export type FxItem = ParticleFx | RippleFx | ProjectileFx;
+/** A snowball flying to a fixed point (features/snow-play.ts). */
+export interface SnowballFx {
+  type: 'snowball';
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  life: number;
+  onEnd?: () => void;
+  done: boolean;
+  t0: number;
+  age: number;
+}
+
+export type FxItem = ParticleFx | RippleFx | ProjectileFx | SnowballFx;
 
 export interface FloatingEmoji {
   p: Player;
@@ -108,7 +122,7 @@ export function updateFx(dt: number, tn: number): void {
     const o = FX[i];
     o.age = (tn - o.t0) / 1000;
     if (o.age > o.life) {
-      if (o.type === 'proj' && !o.done) {
+      if ((o.type === 'proj' || o.type === 'snowball') && !o.done) {
         o.done = true;
         if (o.onEnd) o.onEnd();
       }
@@ -175,8 +189,38 @@ export function drawFxWorld(c: CanvasRenderingContext2D): void {
           c.fillStyle = '#f5c542';
           c.fillRect(x, y, 2, 2);
           break;
+        case 'breath':
+          // a soft cloud of breath that swells as it fades
+          c.globalAlpha *= 0.45;
+          ell(c, x, y, 1 + Math.round(o.age * 2.5), 1 + Math.round(o.age * 1.2), '#ffffff');
+          break;
+        case 'snow':
+          // a chunk of a snowball splat
+          c.fillStyle = o.col || '#ffffff';
+          c.fillRect(x, y, 2, 2);
+          break;
+        case 'lantern':
+          c.fillStyle = '#7a2a1e';
+          c.fillRect(x - 2, y - 4, 5, 1);
+          c.fillStyle = '#c0392b';
+          c.fillRect(x - 2, y - 3, 5, 6);
+          c.fillStyle = '#ffcf6b';
+          c.fillRect(x - 1, y - 2, 3, 4);
+          break;
       }
       c.globalAlpha = 1;
+    } else if (o.type === 'snowball') {
+      // Arcs higher the farther it goes; its shadow slides along the ground.
+      const gx = lerp(o.sx, o.tx, k);
+      const gy = lerp(o.sy, o.ty, k);
+      const h = Math.sin(Math.PI * k) * (10 + Math.hypot(o.tx - o.sx, o.ty - o.sy) * 0.12);
+      ell(c, Math.round(gx), Math.round(gy), 2, 1, 'rgba(40,50,70,.25)');
+      const bx = Math.round(gx);
+      const by = Math.round(gy - 12 - h);
+      c.fillStyle = '#dfe9f4';
+      c.fillRect(bx - 1, by - 1, 4, 4);
+      c.fillStyle = '#ffffff';
+      c.fillRect(bx - 1, by - 1, 3, 3);
     } else if (o.type === 'ripple') {
       c.globalAlpha = 1 - k;
       c.strokeStyle = '#e9f8ff';
@@ -204,15 +248,38 @@ export function drawFxWorld(c: CanvasRenderingContext2D): void {
         c.fillStyle = '#4f9a5a';
         c.fillRect(Math.round(x), Math.round(y), 1, 6);
         c.fillRect(Math.round(x) + 1, Math.round(y) + 3, 2, 1);
-        c.fillStyle = F.c;
+        c.fillStyle = F.color;
         c.fillRect(Math.round(x) - 2, Math.round(y) - 3, 5, 3);
         c.fillRect(Math.round(x) - 1, Math.round(y) - 4, 3, 5);
-        c.fillStyle = F.d;
+        c.fillStyle = F.shade;
         c.fillRect(Math.round(x), Math.round(y) - 3, 1, 2);
       }
       if (Math.random() < 0.35) {
         addFx({ type: 'p', kind: 'spark', x, y, vx: 0, vy: 8, g: 0, life: 0.4, col: '#fff' });
       }
     }
+  }
+}
+
+/** Throws a snowball from (sx, sy) to (tx, ty), ground positions; `onLand` runs where it lands. */
+export function throwSnowball(sx: number, sy: number, tx: number, ty: number, onLand?: () => void): void {
+  const d = Math.hypot(tx - sx, ty - sy);
+  addFx({ type: 'snowball', sx, sy, tx, ty, life: 0.32 + d / 520, onEnd: onLand, done: false });
+}
+
+/** A snowball bursting into chunks at (x, y). */
+export function snowSplat(x: number, y: number, n = 9): void {
+  for (let i = 0; i < n; i++) {
+    addFx({
+      type: 'p',
+      kind: 'snow',
+      x: x + rand(-2, 2),
+      y: y + rand(-2, 2),
+      vx: rand(-40, 40),
+      vy: rand(-60, -20),
+      g: 180,
+      life: 0.5 + Math.random() * 0.3,
+      col: Math.random() < 0.3 ? '#dfe9f4' : '#ffffff',
+    });
   }
 }

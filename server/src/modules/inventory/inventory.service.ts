@@ -30,7 +30,7 @@ export class InventoryService {
           collectibles: { hearts: [], locations: ['meadow'] },
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
   }
 

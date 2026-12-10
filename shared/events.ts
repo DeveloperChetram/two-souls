@@ -7,6 +7,22 @@ export const WS_EVENTS = {
   PLAYER_MOVE: 'PLAYER_MOVE',
   PLAYER_EMOTE: 'PLAYER_EMOTE',
   PLAYER_ACTION: 'PLAYER_ACTION',
+  /** Client -> server: ask the partner for a couple action. Server -> partner: the request. */
+  COUPLE_REQUEST: 'COUPLE_REQUEST',
+  /** Client -> server: accept / decline a pending request. */
+  COUPLE_RESPONSE: 'COUPLE_RESPONSE',
+  /** Server -> requester: the partner declined, or the request expired / was withdrawn. */
+  COUPLE_DECLINED: 'COUPLE_DECLINED',
+  /** Server -> both: the couple action starts, with the anchor computed by the server. */
+  COUPLE_START: 'COUPLE_START',
+  /** Client -> server: stop the running action or withdraw a request. */
+  COUPLE_CANCEL: 'COUPLE_CANCEL',
+  /** Server -> both: the running couple action ended. */
+  COUPLE_END: 'COUPLE_END',
+  /** Server -> client: the world events running now ({ active: ActiveWorldEvent[], started }). */
+  WORLD_EVENT_STATE: 'WORLD_EVENT_STATE',
+  /** Server -> both: the room's day/night clock moved ({ offsetMs, reason }). */
+  WORLD_CLOCK: 'WORLD_CLOCK',
   CHAT_MESSAGE: 'CHAT_MESSAGE',
   TYPING_STATUS: 'TYPING_STATUS',
   GAME_STATE: 'GAME_STATE',
@@ -29,8 +45,7 @@ export const RELAY_EVENTS = new Set<string>([
 ]);
 
 export type PlayerRole = 'male' | 'female';
-export type Direction = 'up' | 'down' | 'left' | 'right';
-export type Pose = 'sit' | 'dance' | 'wave' | 'cry' | 'laugh' | 'hug' | 'kiss';
+export type { Direction, Pose } from './content/poses';
 
 export interface WsEnvelope<T = Record<string, unknown>> {
   type: WsEventType | string;

@@ -3,11 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Room, RoomDocument } from '../../schemas/room.schema';
+import { generateSecureRoomCode } from '../../utils/auth';
 import { cleanName, cleanRoomCode, isValidRoomCode } from '../../utils/sanitize';
 import { PlayerRole } from '../../../../shared/events';
 import { RoomMemoryService } from './room-memory.service';
-
-const WORDS = ['rose', 'moon', 'star', 'petal', 'honey', 'sugar', 'cloud', 'lily', 'berry', 'peach', 'dream', 'sunny'];
 
 @Injectable()
 export class RoomsService {
@@ -23,9 +22,7 @@ export class RoomsService {
   }
 
   generateRoomCode(): string {
-    const word = WORDS[Math.floor(Math.random() * WORDS.length)];
-    const num = 1000 + Math.floor(Math.random() * 9000);
-    return `${word}-${num}`;
+    return generateSecureRoomCode();
   }
 
   async createOrGetRoom(input?: {
@@ -34,7 +31,7 @@ export class RoomsService {
   }): Promise<RoomDocument> {
     const code = input?.roomCode ? cleanRoomCode(input.roomCode) : this.generateRoomCode();
     if (!isValidRoomCode(code)) {
-      throw new BadRequestException('Invalid room code. Use 3-32 lowercase letters, numbers, or hyphens.');
+      throw new BadRequestException('Invalid room code. Use 12-32 lowercase letters, numbers, or hyphens.');
     }
 
     const now = new Date();
@@ -61,7 +58,7 @@ export class RoomsService {
           createdAt: now,
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
   }
 
@@ -95,12 +92,15 @@ export class RoomsService {
     const doc = await this.roomModel.findOneAndUpdate(
       { roomCode },
       { $set: { 'config.chatPersistence': chatPersistence, lastActivity: new Date() } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!doc) throw new NotFoundException('Room not found.');
     const active = this.roomMemory.getRoom(roomCode);
     if (active) active.chatPersistence = chatPersistence;
-    return doc;
+    return {
+      roomCode: doc.roomCode,
+      config: doc.config,
+    };
   }
 
   async recordPlayerJoin(
@@ -131,7 +131,7 @@ export class RoomsService {
           lastActivity: now,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (existing) return existing;
 
@@ -141,7 +141,7 @@ export class RoomsService {
         $push: { players: meta },
         $set: { status, lastActivity: now },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     return pushed!;
   }

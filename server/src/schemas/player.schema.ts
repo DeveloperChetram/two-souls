@@ -14,7 +14,7 @@ export class Player {
   @Prop({ type: String, default: 'default' })
   avatar!: string;
 
-  @Prop({ type: String, index: true, default: '' })
+  @Prop({ type: String, index: true, default: '', select: false })
   clientId!: string;
 
   @Prop({ type: String, index: true, default: '' })

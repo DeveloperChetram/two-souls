@@ -1,9 +1,34 @@
-import { clamp, mulberry32 } from './utils';
+import { MAP_HEIGHT_TILES, MAP_WIDTH_TILES } from '@shared/constants';
+import {
+  type CoupleAnchor,
+  FLOWER_KINDS,
+  type FlowerKind,
+  type InteriorId,
+  INTERIORS,
+  type MapId,
+  OUTDOOR_ZONES,
+  placeAt,
+  type SnowmanSiteId,
+  TOTAL_PLACES,
+  WORLD_TILES_H,
+  WORLD_TILES_W,
+} from '@shared/content';
+import type { Direction } from '@shared/events';
+import type { EventInteraction } from './features/world-events';
+import { buildMapLayouts } from './maps/build';
+import { mulberry32 } from './utils';
+
+export { FLOWER_KINDS };
+export type FlowerKindKey = FlowerKind;
 
 export const TS = 16;
-export const MW = 96;
-export const MH = 64;
-export const WH = 80;
+/** World grid size in tiles (every map, see shared/content/maps.ts). */
+export const MW = WORLD_TILES_W;
+export const WH = WORLD_TILES_H;
+/** Height of the valley map (the original outdoor world). */
+export const MH = MAP_HEIGHT_TILES;
+/** Width of the valley map. */
+const VW = MAP_WIDTH_TILES;
 
 export const T = {
   GRASS: 0,
@@ -19,10 +44,26 @@ export const T = {
   VOID: 10,
   FURN: 11,
   MAT: 12,
+  // Winter tiles (Himachal)
+  SNOW: 13,
+  SNOWPATH: 14,
+  ICE: 15,
+  RIVER: 16,
+  COBBLE: 17,
+  CLIFF: 18,
+  DEEPSNOW: 19,
+  // Himachal interiors: kath-kuni timber walls and deodar floorboards.
+  WOODWALL: 20,
+  WOODFLOOR: 21,
 } as const;
 
-export const SOLID = new Uint8Array(16);
+export const SOLID = new Uint8Array(32);
 SOLID[T.WATER] = SOLID[T.HEDGE] = SOLID[T.WALL] = SOLID[T.VOID] = SOLID[T.FURN] = 1;
+SOLID[T.RIVER] = SOLID[T.CLIFF] = SOLID[T.DEEPSNOW] = SOLID[T.WOODWALL] = 1;
+
+/** Tiles that show footprints and take snow angels. */
+export const SNOWY = new Uint8Array(32);
+SNOWY[T.SNOW] = SNOWY[T.SNOWPATH] = 1;
 
 export const tiles = new Uint8Array(MW * WH);
 export const tAt = (x: number, y: number): number =>
@@ -59,6 +100,8 @@ export interface WorldObject {
   by: number;
   bw: number;
   bh: number;
+  /** 'ground' objects (towels, rugs...) are drawn under players and other objects. */
+  layer?: 'ground';
 }
 
 export interface BenchObj {
@@ -83,14 +126,54 @@ export interface WorldHeart {
   found: boolean;
 }
 
+/**
+ * A way from one place to another (house doors, interior exits, the boat...).
+ * Used with E when near (x, y, r), and/or by walking into `walk.rect` facing `walk.dir`.
+ */
+export interface Portal {
+  id: string;
+  x: number;
+  y: number;
+  label: string;
+  walk?: { rect: ColliderRect; dir: Direction };
+  to: { x: number; y: number; dir: Direction };
+  sfx?: string;
+}
+
+/** A named arrival point (map layouts refer to it as `mapId:entryId`). */
+export interface MapEntry {
+  x: number;
+  y: number;
+  dir: Direction;
+}
+
 export interface Interactable {
-  type: 'door' | 'exit' | 'spot' | 'carve' | 'wish' | 'bench' | 'flower' | 'tree' | 'water';
+  type:
+    | 'portal'
+    | 'spot'
+    | 'carve'
+    | 'wish'
+    | 'bench'
+    | 'flower'
+    | 'tree'
+    | 'water'
+    | 'event'
+    // Himachal
+    | 'seat'
+    | 'snowman'
+    | 'cafe'
+    | 'wardrobe'
+    | 'decor';
   x: number;
   y: number;
   r?: number;
   h?: number;
   label: string;
-  room?: number;
+  /** Not offered when the player stands more than this many px above it. */
+  maxAbove?: number;
+  portal?: Portal;
+  /** For type 'event': the world event interaction (features/world-events.ts). */
+  event?: EventInteraction;
   say?: string;
   duo?: string;
   poem?: number;
@@ -98,6 +181,10 @@ export interface Interactable {
   bench?: BenchObj;
   f?: WorldFlower;
   t?: WorldObject;
+  /** For type 'seat': the bed, table or hearth to sit or lie at. */
+  spot?: CoupleSpot;
+  /** For type 'snowman': where the snowman is built. */
+  site?: SnowmanSite;
 }
 
 export interface FurnItem {
@@ -136,7 +223,56 @@ export interface HouseMeta {
   smokeT?: number;
 }
 
+/** Kinds of map explorer markers (the legend). */
+export type MarkerIcon =
+  | 'home'
+  | 'mountain'
+  | 'forest'
+  | 'bridge'
+  | 'tunnel'
+  | 'couple'
+  | 'gift'
+  | 'star'
+  | 'campfire'
+  | 'camera'
+  | 'cafe'
+  | 'shop'
+  | 'bus'
+  | 'boat'
+  | 'temple';
+
+/** A named point of interest shown on the map explorer. */
+export interface MapMarker {
+  x: number;
+  y: number;
+  icon: MarkerIcon;
+  name: string;
+}
+
+/**
+ * A spot where couple actions happen (shared/content/couple-actions.ts `place`):
+ * a bed, a bonfire, a hearth, a café table. Benches count too (World.benches).
+ * Where the two players go is worked out in features/couple-spots.ts.
+ */
+export interface CoupleSpot {
+  kind: CoupleAnchor;
+  x: number;
+  y: number;
+  /** For benches: the bench (its seats). */
+  bench?: BenchObj;
+}
+
+/** Where a snowman can be built (shared/content/snowman.ts). */
+export interface SnowmanSite {
+  id: SnowmanSiteId;
+  x: number;
+  y: number;
+}
+
 export const World = {
+  markers: [] as MapMarker[],
+  spots: [] as CoupleSpot[],
+  snowmanSites: [] as SnowmanSite[],
   objects: [] as WorldObject[],
   trees: [] as WorldObject[],
   grid: new Map<number, ColliderRect[]>(),
@@ -145,6 +281,8 @@ export const World = {
   lights: [] as Array<{ x: number; y: number; s: number; win?: number }>,
   houses: [] as HouseMeta[],
   rooms: [] as RoomInstance[],
+  portals: [] as Portal[],
+  entries: new Map<string, MapEntry>(),
   hearts: [] as WorldHeart[],
   flowers: [] as WorldFlower[],
   smoke: [] as unknown[],
@@ -209,23 +347,11 @@ export function findFree(x: number, y: number, maxR = 96): { x: number; y: numbe
   return { x, y };
 }
 
-export const ZONES = [
-  { id: 'pier', name: "Lovers' Pier", x: 48, y: 43, w: 13, h: 6 },
-  { id: 'bridge', name: 'Willow Bridge', x: 56, y: 27, w: 12, h: 8 },
-  { id: 'square', name: 'Town Square', x: 33, y: 24, w: 15, h: 15 },
-  { id: 'hill', name: 'Sakura Hill', x: 30, y: 0, w: 20, h: 12 },
-  { id: 'village', name: 'Maple Village', x: 2, y: 18, w: 33, h: 17 },
-  { id: 'garden', name: 'Rose Garden', x: 72, y: 17, w: 21, h: 28 },
-  { id: 'clearing', name: 'Secret Clearing', x: 10, y: 44, w: 12, h: 9 },
-  { id: 'woods', name: 'Whispering Woods', x: 0, y: 35, w: 33, h: 29 },
-  { id: 'lake', name: 'Moonlit Lake', x: 44, y: 40, w: 40, h: 24 },
-  { id: 'meadow', name: 'Sunny Meadow', x: 0, y: 0, w: 96, h: 64 },
-];
+export const ZONES = OUTDOOR_ZONES;
 
-export const ROOMS: Array<{ id: string; name: string; windows: number[]; furn: FurnItem[] }> = [
-  {
-    id: 'cottage',
-    name: 'Rosewood Cottage',
+/** Interior layouts; ids and names come from INTERIORS in shared/content/places.ts. */
+const ROOM_LAYOUTS: Record<InteriorId, { windows: number[]; furn: FurnItem[] }> = {
+  cottage: {
     windows: [3, 8],
     furn: [
       { k: 'bed', x: 1, y: 2, w: 2, h: 3, solid: 1, say: 'You snuggle under the quilt for a moment 💤', label: 'Rest' },
@@ -238,9 +364,7 @@ export const ROOMS: Array<{ id: string; name: string; windows: number[]; furn: F
       { k: 'plant', x: 1, y: 8, w: 1, h: 1, solid: 1 },
     ],
   },
-  {
-    id: 'bakery',
-    name: 'Honey Bakery',
+  bakery: {
     windows: [],
     furn: [
       { k: 'shelf', x: 2, y: 2, w: 10, h: 1, solid: 1 },
@@ -252,9 +376,7 @@ export const ROOMS: Array<{ id: string; name: string; windows: number[]; furn: F
       { k: 'plant', x: 12, y: 8, w: 1, h: 1, solid: 1 },
     ],
   },
-  {
-    id: 'library',
-    name: 'Starlight Library',
+  library: {
     windows: [6],
     furn: [
       { k: 'bookshelf', x: 1, y: 2, w: 5, h: 1, solid: 1, poem: 1, label: 'Read a poem' },
@@ -267,33 +389,15 @@ export const ROOMS: Array<{ id: string; name: string; windows: number[]; furn: F
       { k: 'plant', x: 12, y: 8, w: 1, h: 1, solid: 1 },
     ],
   },
-];
+};
 
-export const FLOWER_KINDS = {
-  rose: { name: 'rose', e: '🌹', c: '#e8455f', d: '#b8304a' },
-  tulip: { name: 'tulip', e: '🌷', c: '#ff8fb8', d: '#e0679a' },
-  daisy: { name: 'daisy', e: '🌼', c: '#ffffff', d: '#ffd45a' },
-  lavender: { name: 'lavender sprig', e: '💜', c: '#b49bff', d: '#8f74e8' },
-} as const;
-
-export type FlowerKindKey = keyof typeof FLOWER_KINDS;
-
-export function areaOf(x: number, y: number): number {
-  return y < MH * TS ? -1 : clamp(Math.floor(x / (18 * TS)), 0, 2);
-}
+export const ROOMS = INTERIORS.map((r) => ({ ...r, ...ROOM_LAYOUTS[r.id] }));
 
 export function zoneAt(x: number, y: number): { id: string; name: string } {
-  const a = areaOf(x, y);
-  if (a >= 0) return { id: ROOMS[a].id, name: ROOMS[a].name };
-  const tx = x / TS;
-  const ty = y / TS;
-  for (const z of ZONES) {
-    if (tx >= z.x && tx < z.x + z.w && ty >= z.y && ty < z.y + z.h) return z;
-  }
-  return ZONES[ZONES.length - 1];
+  return placeAt(x, y);
 }
 
-export const ALL_PLACES = ZONES.length + ROOMS.length;
+export const ALL_PLACES = TOTAL_PLACES;
 
 export interface SpritesBank {
   trees: Record<'oak' | 'sakura' | 'willow' | 'pine', Array<{ ox: number; oy: number; spr: HTMLCanvasElement }>>;
@@ -327,8 +431,23 @@ export function addInteract(it: Interactable): Interactable {
   return it;
 }
 
+/** Registers a portal and the matching E-interaction. */
+export function addPortal(portal: Portal, opts: { r?: number; maxAbove?: number } = {}): Portal {
+  World.portals.push(portal);
+  addInteract({ type: 'portal', portal, x: portal.x, y: portal.y, r: opts.r ?? 18, maxAbove: opts.maxAbove, label: portal.label });
+  return portal;
+}
+
+/** The interior room on a map, if that map is a house interior. */
+export function roomOf(mapId: MapId): RoomInstance | undefined {
+  return World.rooms.find((R) => R.id === mapId);
+}
+
 export function genWorld(SPR: SpritesBank): void {
   World.objects.length = 0;
+  World.markers.length = 0;
+  World.spots.length = 0;
+  World.snowmanSites.length = 0;
   World.trees.length = 0;
   World.grid.clear();
   World.interact.length = 0;
@@ -336,17 +455,19 @@ export function genWorld(SPR: SpritesBank): void {
   World.lights.length = 0;
   World.houses.length = 0;
   World.rooms.length = 0;
+  World.portals.length = 0;
+  World.entries.clear();
   World.hearts.length = 0;
   World.flowers.length = 0;
   World.spawn = { male: { x: 616, y: 548 }, female: { x: 664, y: 548 } };
 
   const rng = mulberry32(20261206);
-  tiles.fill(T.GRASS, 0, MW * MH);
-  tiles.fill(T.VOID, MW * MH);
+  tiles.fill(T.VOID);
+  rectT(0, 0, VW, MH, T.GRASS);
 
   const L = World.lake;
   for (let y = 0; y < MH; y++) {
-    for (let x = 0; x < MW; x++) {
+    for (let x = 0; x < VW; x++) {
       const dx = (x + 0.5 - L.cx) / L.rx;
       const dy = (y + 0.5 - L.cy) / L.ry;
       const a = Math.atan2(dy, dx);
@@ -360,7 +481,7 @@ export function genWorld(SPR: SpritesBank): void {
   }
   const sand: Array<[number, number]> = [];
   for (let y = 0; y < MH; y++) {
-    for (let x = 0; x < MW; x++) {
+    for (let x = 0; x < VW; x++) {
       if (tAt(x, y) === T.GRASS) {
         outer: for (let j = -1; j <= 1; j++) {
           for (let i = -1; i <= 1; i++) {
@@ -427,11 +548,11 @@ export function genWorld(SPR: SpritesBank): void {
     }
   }
 
-  const occ = new Uint8Array(MW * MH);
+  const occ = new Uint8Array(VW * MH);
   const occupy = (x0: number, y0: number, w: number, h: number) => {
     for (let y = y0; y < y0 + h; y++) {
       for (let x = x0; x < x0 + w; x++) {
-        if (x >= 0 && y >= 0 && x < MW && y < MH) occ[y * MW + x] = 1;
+        if (x >= 0 && y >= 0 && x < VW && y < MH) occ[y * VW + x] = 1;
       }
     }
   };
@@ -477,8 +598,29 @@ export function genWorld(SPR: SpritesBank): void {
     setT(R.rx + 6, R.ry + 9, T.MAT);
     setT(R.rx + 7, R.ry + 9, T.MAT);
     for (const f of R.furn) if (f.solid) rectT(R.rx + f.x, R.ry + f.y, f.w, f.h, T.FURN);
-    addInteract({ type: 'door', room: i, x: cx, y: base + 6, r: 16, label: 'Enter ' + ROOMS[i].name });
-    addInteract({ type: 'exit', room: i, x: R.inside.x, y: R.inside.y, r: 18, label: 'Go outside' });
+    // Door: E nearby, or walk up into it. Exit: E nearby, or walk down onto the mat.
+    addPortal(
+      {
+        id: `${R.id}:door`,
+        x: cx,
+        y: base + 6,
+        label: 'Enter ' + ROOMS[i].name,
+        walk: { rect: { x: cx - 9, y: base - 4, w: 18, h: 18 }, dir: 'up' },
+        to: { x: R.inside.x, y: R.inside.y - 4, dir: 'up' },
+      },
+      { r: 16 },
+    );
+    addPortal(
+      {
+        id: `${R.id}:exit`,
+        x: R.inside.x,
+        y: R.inside.y,
+        label: 'Go outside',
+        walk: { rect: { x: (R.rx + 6) * TS, y: (R.ry + 10) * TS - 5, w: 2 * TS, h: 7 }, dir: 'down' },
+        to: { x: R.door.x, y: R.door.y + 6, dir: 'down' },
+      },
+      { r: 18, maxAbove: 18 },
+    );
     for (const f of R.furn) {
       if (f.say || f.poem || f.piano) {
         addInteract({
@@ -587,7 +729,7 @@ export function genWorld(SPR: SpritesBank): void {
     const y = ty * TS + 14;
     addObj({ k: 'lamp', x, y, ox: 6, oy: 34, spr: SPR.lamp, col: { x: x - 2, y: y - 3, w: 4, h: 3 } });
     World.lights.push({ x, y: y - 26, s: 1 });
-    occ[ty * MW + tx] = 1;
+    occ[ty * VW + tx] = 1;
   }
   for (const h of World.houses) {
     for (const [wx, wy] of h.windows) World.lights.push({ x: wx, y: wy, s: 0.55, win: 1 });
@@ -595,11 +737,11 @@ export function genWorld(SPR: SpritesBank): void {
 
   const bad = new Set<number>([T.PATH, T.PLAZA, T.WATER, T.BRIDGE, T.HEDGE, T.BED, T.SAND]);
   const fits = (x: number, y: number) => {
-    if (tAt(x, y) !== T.GRASS || occ[y * MW + x]) return false;
+    if (tAt(x, y) !== T.GRASS || occ[y * VW + x]) return false;
     for (let j = -1; j <= 1; j++) {
       for (let i = -1; i <= 1; i++) {
         if (bad.has(tAt(x + i, y + j))) return false;
-        if (occ[(y + j) * MW + x + i] && y + j >= 0 && y + j < MH && x + i >= 0 && x + i < MW) return false;
+        if (occ[(y + j) * VW + x + i] && y + j >= 0 && y + j < MH && x + i >= 0 && x + i < VW) return false;
       }
     }
     return true;
@@ -614,15 +756,15 @@ export function genWorld(SPR: SpritesBank): void {
   };
 
   for (let y = 0; y < MH; y++) {
-    for (let x = 0; x < MW; x++) {
-      const border = x < 2 || y < 2 || x > MW - 3 || y > MH - 3;
+    for (let x = 0; x < VW; x++) {
+      const border = x < 2 || y < 2 || x > VW - 3 || y > MH - 3;
       const woods = x < 33 && y > 34;
       let p = 0.04;
       if (border) p = 0.9;
       else if (woods) p = 0.42;
       else if (x > 74 && y > 46) p = 0.02;
       if (rng() >= p) continue;
-      const ok = border ? tAt(x, y) === T.GRASS && !occ[y * MW + x] : fits(x, y);
+      const ok = border ? tAt(x, y) === T.GRASS && !occ[y * VW + x] : fits(x, y);
       if (!ok) continue;
       let kind: 'oak' | 'sakura' | 'willow' | 'pine';
       if (nearWater(x, y)) kind = rng() < 0.6 ? 'willow' : 'oak';
@@ -639,7 +781,7 @@ export function genWorld(SPR: SpritesBank): void {
   }
 
   for (let i = 0; i < 70; i++) {
-    const x = 2 + Math.floor(rng() * (MW - 4));
+    const x = 2 + Math.floor(rng() * (VW - 4));
     const y = 2 + Math.floor(rng() * (MH - 4));
     if (!fits(x, y)) continue;
     const rock = rng() < 0.3;
@@ -650,7 +792,7 @@ export function genWorld(SPR: SpritesBank): void {
         ? { k: 'rock', x: px, y: py, ox: 7, oy: 8, spr: SPR.rock, col: { x: px - 5, y: py - 4, w: 10, h: 4 } }
         : { k: 'bush', x: px, y: py, ox: 9, oy: 12, spr: SPR.bush[i % 3] },
     );
-    occ[y * MW + x] = 1;
+    occ[y * VW + x] = 1;
   }
   World.objects.sort((a, b) => a.y - b.y);
 
@@ -672,7 +814,7 @@ export function genWorld(SPR: SpritesBank): void {
   const cands = (test: (x: number, y: number) => boolean) => {
     const a: Array<[number, number]> = [];
     for (let y = 1; y < MH - 1; y++) {
-      for (let x = 1; x < MW - 1; x++) {
+      for (let x = 1; x < VW - 1; x++) {
         if (test(x, y)) a.push([x, y]);
       }
     }
@@ -681,7 +823,7 @@ export function genWorld(SPR: SpritesBank): void {
 
   const groups: Array<[Array<[number, number]>, number]> = [
     [cands((x, y) => tAt(x, y) === T.BED), 9],
-    [cands((x, y) => tAt(x, y) === T.GRASS && Math.hypot(x - 40, y - 6) < 7 && !occ[y * MW + x]), 5],
+    [cands((x, y) => tAt(x, y) === T.GRASS && Math.hypot(x - 40, y - 6) < 7 && !occ[y * VW + x]), 5],
     [cands((x, y) => tAt(x, y) === T.GRASS && x > 74 && x < 92 && y > 46 && y < 61), 5],
     [cands((x, y) => tAt(x, y) === T.GRASS && Math.hypot(x - 16, y - 48.5) < 4.5), 3],
   ];
@@ -709,4 +851,9 @@ export function genWorld(SPR: SpritesBank): void {
   for (const r of ['male', 'female'] as const) {
     World.spawn[r] = findFree(World.spawn[r].x, World.spawn[r].y);
   }
+
+  // Data-driven maps and additions (game/maps/layouts), after the valley so its
+  // seeded layout never changes when maps are added.
+  buildMapLayouts();
+  World.objects.sort((a, b) => a.y - b.y);
 }

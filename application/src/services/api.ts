@@ -10,6 +10,10 @@ export interface RoomInfoResponse {
   config: { chatPersistence: boolean; maxPlayers: number };
 }
 
+function authHeaders(reconnectToken?: string): Record<string, string> {
+  return reconnectToken ? { Authorization: `Bearer ${reconnectToken}` } : {};
+}
+
 export async function fetchHealth(): Promise<{ status: string; database: string } | null> {
   try {
     const res = await fetch(`${base()}/api/health`);
@@ -20,9 +24,15 @@ export async function fetchHealth(): Promise<{ status: string; database: string 
   }
 }
 
-export async function fetchRoomInfo(roomCode: string): Promise<RoomInfoResponse | null> {
+export async function fetchRoomInfo(
+  roomCode: string,
+  reconnectToken: string,
+): Promise<RoomInfoResponse | null> {
+  if (!reconnectToken) return null;
   try {
-    const res = await fetch(`${base()}/api/rooms/${encodeURIComponent(roomCode)}`);
+    const res = await fetch(`${base()}/api/rooms/${encodeURIComponent(roomCode)}`, {
+      headers: authHeaders(reconnectToken),
+    });
     if (!res.ok) return null;
     return res.json();
   } catch {
@@ -45,12 +55,16 @@ export async function createOrEnsureRoom(roomCode: string, chatPersistence = tru
 export async function updatePlayerPreferences(
   playerId: string,
   prefs: { sound?: boolean; music?: boolean },
+  reconnectToken: string,
 ): Promise<void> {
-  if (!playerId) return;
+  if (!playerId || !reconnectToken) return;
   try {
     await fetch(`${base()}/api/players/${encodeURIComponent(playerId)}/preferences`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(reconnectToken),
+      },
       body: JSON.stringify(prefs),
     });
   } catch {
@@ -58,12 +72,18 @@ export async function updatePlayerPreferences(
   }
 }
 
-export async function fetchQuests(roomCode: string): Promise<{
+export async function fetchQuests(
+  roomCode: string,
+  reconnectToken: string,
+): Promise<{
   completedQuests: Array<{ questId: string; title: string }>;
   activeQuests: Array<{ questId: string; title: string; description: string; progress: number; target: number }>;
 } | null> {
+  if (!reconnectToken) return null;
   try {
-    const res = await fetch(`${base()}/api/quests/${encodeURIComponent(roomCode)}`);
+    const res = await fetch(`${base()}/api/quests/${encodeURIComponent(roomCode)}`, {
+      headers: authHeaders(reconnectToken),
+    });
     if (!res.ok) return null;
     return res.json();
   } catch {

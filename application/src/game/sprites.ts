@@ -4,6 +4,7 @@ import {
   MH,
   MW,
   type RoomInstance,
+  SOLID,
   type SpritesBank,
   T,
   TS,
@@ -510,6 +511,230 @@ function tileBase(c: CanvasRenderingContext2D, x: number, y: number, d: number):
       c.fillStyle = '#6f4f66';
       c.fillRect(X, Y, TS, TS);
       break;
+    case T.SNOW: {
+      c.fillStyle = '#eef3f9';
+      c.fillRect(X, Y, TS, TS);
+      dots(['#e2e9f2', '#f8fbff', '#e6edf5'], 7);
+      // soft wind-blown ripples
+      if (h(30) < 0.45) {
+        const rx = X + 1 + Math.floor(h(31) * 9);
+        const ry = Y + 2 + Math.floor(h(32) * 11);
+        c.fillStyle = '#dde6f0';
+        c.fillRect(rx, ry + 1, 5, 1);
+        c.fillStyle = '#fbfdff';
+        c.fillRect(rx + 1, ry, 4, 1);
+      }
+      if (h(33) < 0.12) {
+        // a dry grass tuft poking through
+        const gx = X + 3 + Math.floor(h(34) * 10);
+        const gy = Y + 4 + Math.floor(h(35) * 9);
+        c.fillStyle = '#a9b58f';
+        c.fillRect(gx, gy, 1, 2);
+        c.fillRect(gx + 2, gy + 1, 1, 1);
+        c.fillStyle = '#8d9a76';
+        c.fillRect(gx + 1, gy - 1, 1, 3);
+      } else if (h(36) < 0.08) {
+        // a pebble
+        const px = X + 3 + Math.floor(h(37) * 10);
+        const py = Y + 4 + Math.floor(h(38) * 9);
+        c.fillStyle = '#b4b6c2';
+        c.fillRect(px, py, 2, 1);
+        c.fillStyle = '#fbfdff';
+        c.fillRect(px, py - 1, 2, 1);
+      }
+      if (h(39) < 0.35) {
+        c.fillStyle = '#ffffff';
+        c.fillRect(X + Math.floor(h(40) * 15), Y + Math.floor(h(41) * 15), 1, 1);
+      }
+      break;
+    }
+    case T.DEEPSNOW: {
+      // A drift heaped on the snow: shaded foot, bright rounded crest.
+      c.fillStyle = '#eef3f9';
+      c.fillRect(X, Y, TS, TS);
+      const mx = X + 7 + Math.floor(h(50) * 3);
+      ell(c, mx, Y + 10, 8, 5, '#d6e0eb');
+      ell(c, mx - 1, Y + 8, 7, 5, '#e9eff6');
+      ell(c, mx - 2, Y + 6, 5, 3, '#f8fbfe');
+      c.fillStyle = '#ffffff';
+      c.fillRect(mx - 4, Y + 4, 3, 1);
+      break;
+    }
+    case T.SNOWPATH: {
+      const isP = (v: number) => v === T.SNOWPATH || v === T.COBBLE || v === T.BRIDGE;
+      c.fillStyle = '#d6dce4';
+      c.fillRect(X, Y, TS, TS);
+      dots(['#c8cfd9', '#e4e8ee', '#ccd2db'], 7, 2, 1);
+      const vert = isP(tAt(x, y - 1)) || isP(tAt(x, y + 1));
+      const horiz = isP(tAt(x - 1, y)) || isP(tAt(x + 1, y));
+      // Tyre / sled tracks along the road.
+      c.fillStyle = '#c2c9d3';
+      if (vert && !horiz) {
+        c.fillRect(X + 4, Y, 2, 16);
+        c.fillRect(X + 10, Y, 2, 16);
+        c.fillStyle = '#b9b0a5';
+        if (h(52) < 0.5) c.fillRect(X + 4, Y + Math.floor(h(53) * 13), 1, 3);
+      } else if (horiz && !vert) {
+        c.fillRect(X, Y + 4, 16, 2);
+        c.fillRect(X, Y + 10, 16, 2);
+        c.fillStyle = '#b9b0a5';
+        if (h(52) < 0.5) c.fillRect(X + Math.floor(h(53) * 13), Y + 10, 3, 1);
+      }
+      if (h(54) < 0.25) {
+        c.fillStyle = '#bcae9e';
+        c.fillRect(X + 2 + Math.floor(h(55) * 11), Y + 2 + Math.floor(h(56) * 11), 2, 1);
+      }
+      break;
+    }
+    case T.COBBLE: {
+      // Old stone paving, snow packed into the joints.
+      c.fillStyle = '#dfe4ea';
+      c.fillRect(X, Y, TS, TS);
+      const stones = ['#aaa39c', '#b7b0a8', '#a09890', '#b1a9a0'];
+      for (let row = 0; row < 4; row++) {
+        const off = (row + y) % 2 ? 2 : 0;
+        for (let col = -1; col < 4; col++) {
+          const sx = X + col * 4 + off;
+          const sy = Y + row * 4;
+          const k = Math.floor(h(60 + row * 5 + col + 1) * stones.length);
+          const x0 = Math.max(X, sx);
+          const x1 = Math.min(X + 16, sx + 3);
+          if (x1 <= x0) continue;
+          c.fillStyle = stones[k];
+          c.fillRect(x0, sy, x1 - x0, 3);
+          c.fillStyle = '#c9c3bc';
+          c.fillRect(x0, sy, x1 - x0, 1);
+        }
+      }
+      if (h(70) < 0.3) {
+        c.fillStyle = '#f4f7fb';
+        c.fillRect(X + Math.floor(h(71) * 12), Y + Math.floor(h(72) * 12), 3, 2);
+      }
+      break;
+    }
+    case T.ICE: {
+      c.fillStyle = '#c6e7f4';
+      c.fillRect(X, Y, TS, TS);
+      c.fillStyle = '#b5dcec';
+      c.fillRect(X, Y + 9 + Math.floor(h(80) * 4), 16, 1);
+      c.fillStyle = '#e8f7fd';
+      for (let i = 0; i < 2; i++) {
+        const sx = X + Math.floor(h(81 + i) * 10);
+        const sy = Y + Math.floor(h(83 + i) * 12);
+        c.fillRect(sx, sy + 2, 1, 1);
+        c.fillRect(sx + 1, sy + 1, 1, 1);
+        c.fillRect(sx + 2, sy, 2, 1);
+      }
+      if (h(85) < 0.35) {
+        // a hairline crack
+        c.fillStyle = '#9fcbe0';
+        let cx2 = X + 2 + Math.floor(h(86) * 10);
+        let cy2 = Y + 2 + Math.floor(h(87) * 6);
+        for (let i = 0; i < 6; i++) {
+          c.fillRect(cx2, cy2, 1, 1);
+          cx2 += h(88 + i) < 0.5 ? 1 : 0;
+          cy2 += 1;
+        }
+      }
+      break;
+    }
+    case T.RIVER:
+      // Glacial Beas water: cold teal, darker towards the middle.
+      c.fillStyle = d <= 1 ? '#6aa8bf' : d === 2 ? '#63a1b9' : '#5d9bb3';
+      c.fillRect(X, Y, TS, TS);
+      c.fillStyle = '#4c8299';
+      if (h(90) < 0.6) c.fillRect(X + Math.floor(h(91) * 10), Y + Math.floor(h(92) * 15), 5, 1);
+      c.fillStyle = '#7fbcd0';
+      if (h(93) < 0.5) c.fillRect(X + Math.floor(h(94) * 12), Y + Math.floor(h(95) * 15), 3, 1);
+      if (h(96) < 0.15) {
+        // a smooth boulder in the stream, with snow on top
+        const bx = X + 4 + Math.floor(h(97) * 6);
+        const by = Y + 5 + Math.floor(h(98) * 5);
+        ell(c, bx, by, 3, 2, '#8c8a95');
+        c.fillStyle = '#f2f6fa';
+        c.fillRect(bx - 2, by - 2, 4, 1);
+        c.fillStyle = '#d9eef6';
+        c.fillRect(bx - 3, by + 2, 7, 1);
+      }
+      break;
+    case T.CLIFF: {
+      // Grey Himalayan rock in strata; snow settles on top (see tileEdges).
+      c.fillStyle = '#8a8593';
+      c.fillRect(X, Y, TS, TS);
+      c.fillStyle = '#76717f';
+      const o = (y * 3) % 5;
+      c.fillRect(X, Y + 4 + o, 16, 1);
+      c.fillRect(X, Y + 11 + (o % 3), 16, 1);
+      c.fillStyle = '#9f9aa9';
+      c.fillRect(X + Math.floor(h(100) * 10), Y + 2 + o, 5, 1);
+      c.fillRect(X + Math.floor(h(101) * 10), Y + 9, 4, 1);
+      c.fillStyle = '#6a6574';
+      c.fillRect(X + Math.floor(h(102) * 14), Y + Math.floor(h(103) * 12), 1, 3);
+      if (h(104) < 0.4) {
+        c.fillStyle = '#eef3f9';
+        c.fillRect(X + Math.floor(h(105) * 12), Y + 4 + o - 1, 3, 1);
+      }
+      break;
+    }
+    case T.WOODFLOOR: {
+      // Deodar floorboards, staggered seams, the odd knot.
+      c.fillStyle = '#c99566';
+      c.fillRect(X, Y, TS, TS);
+      c.fillStyle = '#b8834f';
+      for (let i = 3; i < 16; i += 4) c.fillRect(X, Y + i, 16, 1);
+      for (let r = 0; r < 4; r++) {
+        const sx = Math.floor(hash2(x * 5 + r, y * 9) * 14) + 1;
+        c.fillRect(X + sx, Y + r * 4, 1, 3);
+      }
+      c.fillStyle = '#d6a679';
+      c.fillRect(X + Math.floor(h(110) * 10), Y + 1 + 4 * Math.floor(h(111) * 4), 5, 1);
+      if (h(112) < 0.18) {
+        c.fillStyle = '#a06f42';
+        c.fillRect(X + 3 + Math.floor(h(113) * 10), Y + 1 + 4 * Math.floor(h(114) * 4), 2, 1);
+      }
+      break;
+    }
+    case T.WOODWALL: {
+      const below = tAt(x, y + 1);
+      const below2 = tAt(x, y + 2);
+      // The two wall rows above the floor show their face; the rest is roof timber.
+      const face = !SOLID[below] || (below === T.WOODWALL && !SOLID[below2]);
+      if (face) {
+        // Kath-kuni: timber beams laid between bands of whitewashed stone.
+        c.fillStyle = '#e6ddcf';
+        c.fillRect(X, Y, TS, TS);
+        c.fillStyle = '#cfc4b3';
+        for (let i = 0; i < 3; i++) c.fillRect(X + Math.floor(h(120 + i) * 14), Y + 5 + (i % 2) * 7, 2, 1);
+        for (const by of [0, 8]) {
+          c.fillStyle = '#8a5a3a';
+          c.fillRect(X, Y + by, 16, 4);
+          c.fillStyle = '#a06d48';
+          c.fillRect(X, Y + by, 16, 1);
+          c.fillStyle = '#6e4529';
+          c.fillRect(X, Y + by + 3, 16, 1);
+          c.fillRect(X + ((x * 7 + by) % 13) + 1, Y + by + 1, 1, 2);
+        }
+        if (below !== T.WOODWALL) {
+          c.fillStyle = '#5e3b24';
+          c.fillRect(X, Y + 13, 16, 3);
+          c.fillStyle = '#7a4f33';
+          c.fillRect(X, Y + 13, 16, 1);
+        }
+      } else {
+        // Seen from above: the dark roof timbers of the side and back walls.
+        c.fillStyle = '#4a3324';
+        c.fillRect(X, Y, TS, TS);
+        c.fillStyle = '#5a3f2c';
+        c.fillRect(X + 2, Y, 1, 16);
+        c.fillRect(X + 9, Y, 1, 16);
+        const open = (v: number) => v !== T.WOODWALL && v !== T.VOID;
+        c.fillStyle = '#6e4d36';
+        if (open(tAt(x + 1, y))) c.fillRect(X + 14, Y, 2, 16);
+        if (open(tAt(x - 1, y))) c.fillRect(X, Y, 2, 16);
+        if (open(below)) c.fillRect(X, Y + 14, 16, 2);
+      }
+      break;
+    }
     default:
       c.fillStyle = '#2b1f2e';
       c.fillRect(X, Y, TS, TS);
@@ -539,6 +764,13 @@ function tileEdges(c: CanvasRenderingContext2D, x: number, y: number): void {
       if (w === T.GRASS) c.fillRect(X, Y + o, 1 + (i % 2), 1);
       if (e === T.GRASS) c.fillRect(X + 15 - (i % 2), Y + o, 1 + (i % 2), 1);
     }
+  }
+  if (t === T.WOODFLOOR) {
+    // Soft shadow along the walls.
+    c.fillStyle = 'rgba(60,30,20,.22)';
+    if (n === T.WOODWALL) c.fillRect(X, Y, 16, 4);
+    if (w === T.WOODWALL) c.fillRect(X, Y, 3, 16);
+    if (e === T.WOODWALL) c.fillRect(X + 13, Y, 3, 16);
   }
   if (t === T.WATER) {
     const land = (v: number) => v !== T.WATER && v !== T.BRIDGE && !(y === 0 && v === T.VOID);
@@ -570,6 +802,58 @@ function tileEdges(c: CanvasRenderingContext2D, x: number, y: number): void {
   if ((t === T.GRASS || t === T.PATH || t === T.SAND || t === T.PLAZA) && n === T.HEDGE) {
     c.fillStyle = 'rgba(40,70,40,.2)';
     c.fillRect(X, Y, 16, 3);
+  }
+  if (t === T.SNOWPATH || t === T.COBBLE || t === T.ICE) {
+    // Snow drifts over the edges of roads, paving and ice.
+    const isS = (v: number) => v === T.SNOW || v === T.DEEPSNOW;
+    const k = (i: number) => hash2(x * 5 + i, y * 9 + i * 3);
+    c.fillStyle = t === T.ICE ? '#e3f2f9' : '#eef3f9';
+    if (isS(n)) for (let i = 0; i < 16; i++) c.fillRect(X + i, Y, 1, 1 + Math.round(k(i) * 2));
+    if (isS(s)) for (let i = 0; i < 16; i++) c.fillRect(X + i, Y + 15 - Math.round(k(i + 20)), 1, 1 + Math.round(k(i + 20)));
+    if (isS(w)) for (let i = 0; i < 16; i++) c.fillRect(X, Y + i, 1 + Math.round(k(i + 40) * 2), 1);
+    if (isS(e)) for (let i = 0; i < 16; i++) c.fillRect(X + 15 - Math.round(k(i + 60)), Y + i, 1 + Math.round(k(i + 60)), 1);
+    c.fillStyle = t === T.ICE ? 'rgba(120,170,200,.35)' : 'rgba(120,130,150,.18)';
+    if (isS(n)) c.fillRect(X, Y + 2, 16, 1);
+    if (isS(w)) c.fillRect(X + 2, Y, 1, 16);
+  }
+  if (t === T.RIVER) {
+    // Snowy banks with a shelf of ice where the river meets land.
+    const land = (v: number) => v !== T.RIVER && v !== T.BRIDGE;
+    if (land(n)) {
+      c.fillStyle = '#dff1f8';
+      c.fillRect(X, Y, 16, 3);
+      c.fillStyle = '#ffffff';
+      c.fillRect(X, Y, 16, 1);
+      c.fillStyle = '#3f7489';
+      c.fillRect(X, Y + 3, 16, 1);
+    }
+    if (land(s)) {
+      c.fillStyle = '#dff1f8';
+      c.fillRect(X, Y + 14, 16, 2);
+    }
+    c.fillStyle = '#dff1f8';
+    if (land(w)) c.fillRect(X, Y, 2, 16);
+    if (land(e)) c.fillRect(X + 14, Y, 2, 16);
+  }
+  if (t === T.CLIFF && n !== T.CLIFF) {
+    // Snow cap with icicle drips.
+    c.fillStyle = '#f4f7fb';
+    c.fillRect(X, Y, 16, 3);
+    for (let i = 0; i < 16; i++) {
+      const dl = Math.floor(hash2(x * 7 + i, y) * 4);
+      if (dl) c.fillRect(X + i, Y + 3, 1, dl);
+    }
+    c.fillStyle = '#d8e2ee';
+    c.fillRect(X, Y + 3, 16, 1);
+  }
+  if (t === T.CLIFF && s !== T.CLIFF && s !== T.VOID) {
+    c.fillStyle = '#6a6574';
+    c.fillRect(X, Y + 14, 16, 2);
+  }
+  if ((t === T.SNOW || t === T.SNOWPATH) && (n === T.CLIFF || n === T.DEEPSNOW)) {
+    // Cool shadow at the foot of cliffs and snowbanks.
+    c.fillStyle = n === T.CLIFF ? 'rgba(90,100,130,.22)' : 'rgba(150,170,200,.25)';
+    c.fillRect(X, Y, 16, n === T.CLIFF ? 3 : 2);
   }
 }
 
@@ -749,6 +1033,9 @@ function drawRoom(c: CanvasRenderingContext2D, R: RoomInstance): void {
   for (const f of R.furn) drawFurn(c, R, f);
 }
 
+/** Water tiles that get depth shading (lake and river). */
+const isWet = (t: number): boolean => t === T.WATER || t === T.RIVER;
+
 export function buildGround(): HTMLCanvasElement {
   const cv = mk(MW * TS, WH * TS);
   const c = cv.getContext('2d')!;
@@ -756,7 +1043,7 @@ export function buildGround(): HTMLCanvasElement {
   const q: number[] = [];
   for (let y = 0; y < WH; y++) {
     for (let x = 0; x < MW; x++) {
-      if (tAt(x, y) === T.WATER) {
+      if (isWet(tAt(x, y))) {
         for (const [i, j] of [
           [1, 0],
           [-1, 0],
@@ -764,7 +1051,7 @@ export function buildGround(): HTMLCanvasElement {
           [0, -1],
         ]) {
           const n = tAt(x + i, y + j);
-          if (n !== T.WATER && !(y + j < 0)) {
+          if (!isWet(n) && !(y + j < 0)) {
             depth[y * MW + x] = 1;
             q.push(x, y);
             break;
@@ -785,7 +1072,7 @@ export function buildGround(): HTMLCanvasElement {
     ]) {
       const nx = x + i;
       const ny = y + j;
-      if (tAt(nx, ny) === T.WATER && !depth[ny * MW + nx]) {
+      if (isWet(tAt(nx, ny)) && !depth[ny * MW + nx]) {
         depth[ny * MW + nx] = d + 1;
         q.push(nx, ny);
       }

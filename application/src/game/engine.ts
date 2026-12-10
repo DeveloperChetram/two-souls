@@ -1,63 +1,90 @@
-import { COUPLE_QUESTS } from '@shared/constants';
+import {
+  ACTION_BY_ID,
+  MAP_BY_ID,
+  type ActionId,
+  COUPLE_ACTIONS,
+  type CoupleActionDef,
+  coupleAnchors,
+  COUPLE_QUESTS,
+  EMOTE_BY_ID,
+  type EmoteDef,
+  type EmoteId,
+  EMOTES,
+  isDirection,
+  isEmoteId,
+  isOutfitId,
+  isPose,
+  isQuiltTheme,
+  LYING_POSES,
+  mapIdAt,
+  type QuiltTheme,
+  WALKING_POSES,
+  placeAt,
+  PLACES,
+  sameSpace,
+  type WorldFxId,
+} from '@shared/content';
 import { type Direction, type PlayerRole, type Pose, WS_EVENTS } from '@shared/events';
 import { type NetStatus, SocketClient } from '../multiplayer/socket';
 import { createOrEnsureRoom, updatePlayerPreferences } from '../services/api';
 import { initAmbient, updateAmbient } from './ambient';
-import { cam, resizeView, sky, updateCamera, VIEW } from './camera';
+import { cam, resizeView, sky, updateCamera } from './camera';
 import {
   CONFIG,
-  EMOTES,
-  EMOTE_BY_ID,
   HEART_COLS,
   PETAL_COLS,
-  POEMS,
-  POSE_FOR,
-  TREE_LINES,
-} from './config';
+  } from './config';
 import { addFx, burst, EMO, floatEmoji, FX, projectile, updateFx } from './effects';
-import { DIRS, physicsZ, Player, POSES } from './player';
-import { drawMinimap, renderWorld } from './renderer';
+import type { GameContext } from './core/context';
+import { createPartnerActionHandlers } from './features/partner-actions';
+import { nearestInteractable, sitOn, useInteractable } from './features/interactions';
+import { type ChatEntry, ChatSystem } from './systems/chat';
+import { KeyboardInput } from './systems/input';
+import { type ToastItem, ToastSystem } from './systems/toasts';
+import { loadSpriteSheets } from './assets/loader';
+import { registerHimachalSprites } from './assets/himachal';
+import { registerProceduralSprites } from './assets/procedural';
+import { setMinimapBase, walkPortalAt } from './maps/runtime';
+import { CoupleController, type CoupleHost, type CoupleSnapshot, placeCouple } from './features/couple';
+import { cafeItem, isCafeItem } from './features/cafe';
+import { SOLO_SEAT_POSE, seatsFor, spotNear, SPOT_NAMES } from './features/couple-spots';
+import { type SnowFightSnapshot, SnowPlay } from './features/snow-play';
+import { physicsZ, Player } from './player';
+import { drawMinimap, type RenderContextState, renderWorld } from './renderer';
+import {
+  type ExplorerLive,
+  type ExplorerSpace,
+  explorerSpaceFor,
+  explorerSpaces,
+} from './features/map-explorer';
+import { type WorldEventChip, WorldEventsController } from './features/world-events';
+import { updateEventFx } from './systems/event-fx';
+import { trackSnowTrail } from './systems/snow-trail';
 import { Sound } from './sound';
 import { buildGround, buildMinimap, buildSprites } from './sprites';
-import { clamp, cleanText, isNum, lerp, mk, now, otherRole, pick, rand } from './utils';
+import { clamp, cleanText, isNum, lerp, mk, now, otherRole, rand } from './utils';
 import {
   ALL_PLACES,
-  areaOf,
   collides,
   findFree,
   FLOWER_KINDS,
   type FlowerKindKey,
   genWorld,
   type Interactable,
-  MH,
+  type Portal,
   MW,
-  ROOMS,
   type SpritesBank,
-  T,
-  tAt,
   TS,
   WH,
+  type CoupleSpot,
   World,
   zoneAt,
-  ZONES,
 } from './world';
 
 export type GamePhase = 'menu' | 'connecting' | 'waiting' | 'success' | 'play';
 
-export interface ChatEntry {
-  id: number;
-  kind: 'msg' | 'sys';
-  role?: PlayerRole;
-  name?: string;
-  text: string;
-  ts: number;
-}
-
-export interface ToastItem {
-  id: number;
-  text: string;
-  leaving: boolean;
-}
+export type { ChatEntry } from './systems/chat';
+export type { ToastItem } from './systems/toasts';
 
 export interface HintPart {
   kbd?: string;
@@ -90,7 +117,7 @@ export interface GameSnapshot {
   chatMessages: ChatEntry[];
   chatOpen: boolean;
   menuOpen: boolean;
-  bigMap: boolean;
+  mapOpen: boolean;
   soundEnabled: boolean;
   musicOn: boolean;
   runToggle: boolean;
@@ -98,6 +125,14 @@ export interface GameSnapshot {
   fadeOn: boolean;
   flashKey: number;
   isTouch: boolean;
+  couple: CoupleSnapshot;
+  /** Couple actions for the toolbar here (spot-bound ones show in `place` instead). */
+  coupleBar: Array<{ id: string; icon: string; name: string; consent: boolean }>;
+  /** Couple actions offered at the spot the player stands at (a bed, a fire, a table). */
+  place: { title: string; actions: Array<{ id: string; icon: string; name: string }> } | null;
+  snowFight: SnowFightSnapshot | null;
+  cafeOpen: boolean;
+  worldEvents: WorldEventChip[];
   journal: {
     partnerText: string;
     heartsFound: number;
@@ -116,17 +151,6 @@ export interface GameSnapshot {
   };
 }
 
-const KEYMAP: Record<string, string> = {
-  arrowup: 'up',
-  w: 'up',
-  arrowdown: 'down',
-  s: 'down',
-  arrowleft: 'left',
-  a: 'left',
-  arrowright: 'right',
-  d: 'right',
-};
-
 const RELAYED = new Set<string>([
   WS_EVENTS.PLAYER_MOVE,
   WS_EVENTS.PLAYER_EMOTE,
@@ -136,6 +160,7 @@ const RELAYED = new Set<string>([
   WS_EVENTS.GAME_STATE,
 ]);
 
+
 export class GameEngine {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -144,6 +169,9 @@ export class GameEngine {
   private ground!: HTMLCanvasElement;
   private miniBase!: HTMLCanvasElement;
   private booted = false;
+  /** Resolves once sprite sheets are loaded and the world is generated. */
+  private worldReady: Promise<void> = Promise.resolve();
+  private worldBuilt = false;
   private rafId = 0;
   private lastT = now();
 
@@ -157,14 +185,17 @@ export class GameEngine {
   carved: { a: string; b: string } | null = null;
   inventory: FlowerKindKey[] = [];
   stats = { picked: 0, together: 0, given: 0, received: 0, wishes: 0, hearts: 0 };
+  /** Couple stats (server: couple session `stats`); drives quests that track action stats. */
+  coupleStats: Record<string, number> = {};
   visited = new Set<string>();
   zone: { id: string; name: string } | null = null;
   near: Interactable | null = null;
   lastSent: Record<string, unknown> | null = null;
   lastSendT = 0;
   menuOpen = false;
-  chatOpen = false;
-  bigMap = false;
+  mapOpen = false;
+  /** Where "Show the way" on the map explorer points, until the player gets there. */
+  private navTarget: { x: number; y: number; name: string } | null = null;
   toolbarOpen = false;
   fadeOn = false;
   flashKey = 0;
@@ -172,7 +203,15 @@ export class GameEngine {
   cool: Record<string, number> = {};
   sitTogether = false;
   fadeFlash = 0;
-  keys: Record<string, boolean> = {};
+  /** The café menu is open. */
+  cafeOpen = false;
+  /** Homestay quilt theme, shared by both players (PLAYER_ACTION `decor`). */
+  quilt: QuiltTheme = 'rose';
+  /** This room's day/night clock offset (moves on after a night together). */
+  private clockOffsetMs = 0;
+  private place: GameSnapshot['place'] = null;
+  private placeKey = '';
+  private readonly input = new KeyboardInput();
   joy = { x: 0, y: 0, run: false, id: null as number | null, ox: 0, oy: 0 };
   runToggle = false;
   lastCheck = 0;
@@ -183,7 +222,6 @@ export class GameEngine {
       ? window.matchMedia('(pointer: coarse)').matches
       : false;
 
-  private ac: AbortController | null = null;
   private welcomeMsg = '';
   private welcomeMsgOk = false;
   private nudgeRole: PlayerRole | null = null;
@@ -191,19 +229,73 @@ export class GameEngine {
   private netBanner: string | null = null;
   private zoneBanner: { id: number; name: string; discovered: boolean } | null = null;
   private zoneSeq = 0;
-  private toasts: ToastItem[] = [];
-  private toastSeq = 0;
-  private chatMessages: ChatEntry[] = [];
-  private chatSeq = 0;
-  private unreadCount = 0;
-  private partnerTyping = false;
-  private typingTimeout: ReturnType<typeof setTimeout> | null = null;
-  private localTyping = false;
-  private localTypingTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly toasts = new ToastSystem(() => this.emit());
+  private readonly chat = new ChatSystem({
+    inPlay: () => this.phase === 'play',
+    me: () => this.me,
+    partner: () => this.partner,
+    myRole: () => this.net.role as PlayerRole,
+    myName: () => this.net.name,
+    send: (type, data) => {
+      this.net.send(type, data);
+    },
+    releaseKeys: () => {
+      this.input.release();
+    },
+    emit: () => this.emit(),
+  });
   private successTimer: ReturnType<typeof setTimeout> | null = null;
   private lastHintKey = '';
   private currentHints: HintPart[] = [];
   private selectedUiRole: PlayerRole = 'male';
+
+  private readonly coupleHost: CoupleHost = {
+    me: () => this.me,
+    partner: () => this.partner,
+    myRole: () => this.net.role as PlayerRole,
+    partnerHere: () => this.partnerHere(),
+    partnerDist: () => this.partnerDist(),
+    pname: () => this.pname(),
+    send: (type, data) => {
+      this.net.send(type, data);
+    },
+    toast: (text) => this.toast(text),
+    emit: () => this.emit(),
+    standUp: () => this.standUp(),
+    tweenTo: (p, x, y, dur) => this.tweenTo(p, x, y, dur),
+    placeAt: (p, x, y) => {
+      p.tween = null;
+      p.x = x;
+      p.y = y;
+    },
+    unstick: (p, nx, ny) => this.unstick(p, nx, ny),
+    bumpStat: (stat) => this.bumpStat(stat),
+    flash: (save) => {
+      if (save) this.takePhoto('A selfie together');
+      else {
+        this.flashKey++;
+        this.emit();
+      }
+    },
+  };
+  private readonly couple = new CoupleController(this.coupleHost);
+  private readonly snow = new SnowPlay({
+    me: () => this.me,
+    partner: () => this.partner,
+    myRole: () => this.net.role as PlayerRole,
+    partnerHere: () => this.partnerHere(),
+    pname: () => this.pname(),
+    sendAction: (data) => this.sendAction(data),
+    toast: (text) => this.toast(text),
+    emit: () => this.emit(),
+    bumpStat: (stat) => this.bumpStat(stat),
+  });
+  private readonly worldEvents = new WorldEventsController({
+    toast: (text) => this.toast(text),
+    emit: () => this.emit(),
+  });
+  private readonly game: GameContext = this.createContext();
+  private readonly actionHandlers = createPartnerActionHandlers(this.game);
 
   private listeners = new Set<(snap: GameSnapshot) => void>();
   private snapshotCache: GameSnapshot | null = null;
@@ -224,9 +316,16 @@ export class GameEngine {
     if (this.booted) return;
     this.booted = true;
     this.spr = buildSprites();
-    genWorld(this.spr);
-    this.ground = buildGround();
-    this.miniBase = buildMinimap();
+    registerProceduralSprites(this.spr);
+    registerHimachalSprites();
+    // Image sheets first: map layouts use them when the world is built.
+    this.worldReady = loadSpriteSheets().then(() => {
+      genWorld(this.spr);
+      this.ground = buildGround();
+      this.miniBase = buildMinimap();
+      setMinimapBase('valley', this.miniBase);
+      this.worldBuilt = true;
+    });
     initAmbient();
     if (this.isTouch) document.body.classList.add('touch');
     window.addEventListener(
@@ -251,10 +350,7 @@ export class GameEngine {
 
   destroy(): void {
     if (this.rafId) cancelAnimationFrame(this.rafId);
-    if (this.ac) {
-      this.ac.abort();
-      this.ac = null;
-    }
+    this.input.unbind();
     this.net.stop();
   }
 
@@ -272,8 +368,8 @@ export class GameEngine {
 
   attachMinimap(canvas: HTMLCanvasElement | null): void {
     this.minimapCanvas = canvas;
-    if (canvas && this.booted && this.me) {
-      drawMinimap(canvas, this.miniBase, now(), this.me, this.partner);
+    if (canvas && this.worldBuilt && this.me) {
+      drawMinimap(canvas, now(), this.me, this.partner);
     }
   }
 
@@ -304,6 +400,98 @@ export class GameEngine {
     }
   }
 
+  /** The engine as seen by gameplay features (see core/context.ts). */
+  private renderState(): RenderContextState {
+    return {
+      phase: this.phase,
+      me: this.me,
+      partner: this.partner,
+      holding: this.holding,
+      carved: this.carved,
+      near: this.near,
+      fadeFlash: this.fadeFlash,
+      skyNow: this.skyNow,
+      isTouch: this.isTouch,
+      emo: EMO,
+      ground: this.ground,
+      spr: this.spr,
+      eventFx: this.eventFx(),
+      nav: this.navTarget,
+      couple: this.couple.render(),
+      quilt: this.quilt,
+      snowman: (id) => this.snow.state(id),
+    };
+  }
+
+  /** Effects of the world events running on the local player's map, plus its own weather. */
+  private eventFx(): WorldFxId[] {
+    if (!this.me || this.phase !== 'play') return [];
+    const fx = this.worldEvents.fxOn(this.me.mapId);
+    if (MAP_BY_ID[this.me.mapId].weather === 'snow' && !fx.includes('snow')) fx.push('snow');
+    return fx;
+  }
+
+  private createContext(): GameContext {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const e = this;
+    return {
+      get me() {
+        return e.me;
+      },
+      get partner() {
+        return e.partner;
+      },
+      get stats() {
+        return e.stats;
+      },
+      get inventory() {
+        return e.inventory;
+      },
+      get carved() {
+        return e.carved;
+      },
+      set carved(v) {
+        e.carved = v;
+      },
+      get holding() {
+        return e.holding;
+      },
+      set holding(v) {
+        e.holding = v;
+      },
+      partnerHere: () => e.partnerHere(),
+      partnerDist: () => e.partnerDist(),
+      pname: () => e.pname(),
+      carveNames: () => e.carveNames(),
+      sendAction: (data) => e.sendAction(data),
+      say: (text) => e.say(text),
+      toast: (text) => e.toast(text),
+      emit: () => e.emit(),
+      flash: () => {
+        e.flashKey++;
+        e.emit();
+      },
+      standUp: () => e.standUp(),
+      sitOn: (b) => sitOn(e.game, b),
+      usePortal: (portal) => e.usePortal(portal),
+      applyCouple: (kind, mx, my, left) => e.applyCouple(kind, mx, my, left),
+      danceFx: (couple) => e.danceFx(couple),
+      foundHeart: (id, mine) => e.foundHeart(id, mine),
+      eventInteraction: () => (e.me ? e.worldEvents.interactionOn(e.me.mapId) : null),
+      get snow() {
+        return e.snow;
+      },
+      coupleActive: () => e.couple.isActive(),
+      takeSeat: (spot) => e.takeSeat(spot),
+      openCafe: () => e.openCafe(),
+      changeClothes: () => e.changeClothes(),
+      setQuilt: (theme, by) => e.setQuilt(theme, by),
+      get quilt() {
+        return e.quilt;
+      },
+    };
+  }
+
   private buildSnapshot(): GameSnapshot {
     const myRole: PlayerRole = (this.net.role as PlayerRole) || this.selectedUiRole || 'male';
     const pRole = otherRole(myRole);
@@ -314,26 +502,28 @@ export class GameEngine {
       .map((k) => ({
         kind: k,
         label: FLOWER_KINDS[k].name,
-        emoji: FLOWER_KINDS[k].e,
+        emoji: FLOWER_KINDS[k].icon,
         count: counts.get(k) || 0,
       }));
 
-    const places = [...ZONES, ...ROOMS].map((z) => ({
+    const places = PLACES.map((z) => ({
       id: z.id,
       name: z.name,
       visited: this.visited.has(z.id),
     }));
 
-    const questProg: Record<string, number> = {
-      explore_world: this.visited.size,
-      find_hearts: this.stats.hearts,
-      gather_bouquet: this.stats.together,
-      carve_initials: this.carved ? 1 : 0,
-      fountain_wish: this.stats.wishes,
+    // Built-in stats come from live world state; every other stat (e.g. from
+    // couple actions) comes from the couple stats counters.
+    const builtInStats: Record<string, number> = {
+      placesVisited: this.visited.size,
+      heartsFound: this.stats.hearts,
+      flowersTogether: this.stats.together,
+      initialsCarved: this.carved ? 1 : 0,
+      wishesMade: this.stats.wishes,
     };
 
     const quests = COUPLE_QUESTS.map((q) => {
-      const progress = Math.min(q.target, questProg[q.id] ?? 0);
+      const progress = Math.min(q.target, builtInStats[q.stat] ?? this.coupleStats[q.stat] ?? 0);
       return {
         id: q.id,
         title: q.title,
@@ -359,18 +549,18 @@ export class GameEngine {
       partnerName: this.partner ? this.partner.name : 'Waiting…',
       partnerRole: pRole,
       partnerOnline: Boolean(this.partner && this.partner.online),
-      partnerTyping: this.partnerTyping,
+      partnerTyping: this.chat.partnerTyping,
       netBanner: this.netBanner,
       zoneBanner: this.zoneBanner,
-      toasts: [...this.toasts],
+      toasts: this.toasts.list(),
       holding: this.holding,
       nearActive: Boolean(this.near),
       hints: this.currentHints,
-      unreadCount: this.unreadCount,
-      chatMessages: [...this.chatMessages],
-      chatOpen: this.chatOpen,
+      unreadCount: this.chat.unread,
+      chatMessages: [...this.chat.messages],
+      chatOpen: this.chat.open,
       menuOpen: this.menuOpen,
-      bigMap: this.bigMap,
+      mapOpen: this.mapOpen,
       soundEnabled: Sound.enabled,
       musicOn: Sound.musicOn,
       runToggle: this.runToggle,
@@ -378,6 +568,12 @@ export class GameEngine {
       fadeOn: this.fadeOn,
       flashKey: this.flashKey,
       isTouch: this.isTouch,
+      couple: this.couple.snapshot(),
+      coupleBar: this.coupleBar(),
+      place: this.place,
+      snowFight: this.snow.fightSnapshot(),
+      cafeOpen: this.cafeOpen,
+      worldEvents: this.worldEvents.chips(),
       journal: {
         partnerText: this.partner
           ? `${this.partner.name} ${this.partner.online ? '(online)' : '(offline)'}`
@@ -416,11 +612,20 @@ export class GameEngine {
     this.lastSent = null;
     this.sitTogether = false;
     this.menuOpen = false;
-    this.chatOpen = false;
-    this.bigMap = false;
+    this.chat.open = false;
+    this.mapOpen = false;
+    this.navTarget = null;
     this.toolbarOpen = false;
-    this.partnerTyping = false;
+    this.chat.partnerTyping = false;
     this.stats = { picked: 0, together: 0, given: 0, received: 0, wishes: 0, hearts: 0 };
+    this.coupleStats = {};
+    this.couple.reset();
+    this.snow.reset();
+    this.cafeOpen = false;
+    this.quilt = 'rose';
+    this.clockOffsetMs = 0;
+    this.place = null;
+    this.placeKey = '';
     FX.length = 0;
     EMO.length = 0;
   }
@@ -438,7 +643,7 @@ export class GameEngine {
         this.partner.online &&
         this.partner.hasPos &&
         this.me &&
-        this.partner.area === this.me.area,
+        sameSpace(this.partner.mapId, this.me.mapId),
     );
   }
 
@@ -485,6 +690,7 @@ export class GameEngine {
     this.emit();
 
     void createOrEnsureRoom(room);
+    await this.worldReady;
     this.net.start(url, room, name, role);
   }
 
@@ -504,14 +710,12 @@ export class GameEngine {
       this.successTimer = null;
     }
     this.net.stop();
-    if (this.ac) {
-      this.ac.abort();
-      this.ac = null;
-    }
-    this.chatOpen = false;
+    this.input.unbind();
+    this.chat.open = false;
     this.menuOpen = false;
     this.netBanner = null;
-    this.bigMap = false;
+    this.mapOpen = false;
+    this.navTarget = null;
     this.toolbarOpen = false;
     this.resetWorldState();
     this.phase = 'menu';
@@ -533,6 +737,9 @@ export class GameEngine {
     switch (msg.type) {
       case WS_EVENTS.PLAYER_JOINED:
         if (d.self) {
+          if (typeof d.reconnectToken === 'string') {
+            this.net.setReconnectToken(d.reconnectToken);
+          }
           this.net.onJoined();
           this.onSelfJoined(d);
         } else {
@@ -558,6 +765,16 @@ export class GameEngine {
       case WS_EVENTS.PING:
         this.net.send(WS_EVENTS.PONG, d);
         return;
+      case WS_EVENTS.COUPLE_REQUEST:
+      case WS_EVENTS.COUPLE_DECLINED:
+      case WS_EVENTS.COUPLE_START:
+      case WS_EVENTS.COUPLE_END:
+        // Sent by the server itself (to one or both players), not relayed.
+        if (this.me) this.couple.handle(msg.type, d, msg.from);
+        return;
+      case WS_EVENTS.WORLD_CLOCK:
+        if (isNum(d.offsetMs)) this.clockOffsetMs = d.offsetMs;
+        return;
     }
 
     if (!RELAYED.has(msg.type)) return;
@@ -578,11 +795,14 @@ export class GameEngine {
       case WS_EVENTS.PLAYER_ACTION:
         this.onAction(d);
         break;
+      case WS_EVENTS.WORLD_EVENT_STATE:
+        this.worldEvents.apply(d, this.phase === 'play');
+        break;
       case WS_EVENTS.CHAT_MESSAGE:
-        this.onChat(d);
+        this.chat.onPartnerMessage(d);
         break;
       case WS_EVENTS.TYPING_STATUS:
-        this.onPartnerTyping(Boolean(d.typing));
+        this.chat.onPartnerTyping(Boolean(d.typing));
         break;
       case WS_EVENTS.GAME_STATE:
         this.onGameState(d);
@@ -620,7 +840,7 @@ export class GameEngine {
     } else {
       this.netBanner = null;
       this.toast('Reconnected 💞');
-      this.addSysChat('Reconnected to the room.');
+      this.chat.addSys('Reconnected to the room.');
       if (other) {
         this.setPartner(other);
         this.sendGameState();
@@ -655,6 +875,12 @@ export class GameEngine {
         (k): k is FlowerKindKey => typeof k === 'string' && k in FLOWER_KINDS,
       );
     }
+    if (h.coupleStats && typeof h.coupleStats === 'object') {
+      this.coupleStats = {};
+      for (const [k, v] of Object.entries(h.coupleStats as Record<string, unknown>)) {
+        if (isNum(v)) this.coupleStats[k] = v;
+      }
+    }
     if (h.stats && typeof h.stats === 'object') {
       const st = h.stats as Record<string, unknown>;
       if (isNum(st.picked)) this.stats.picked = st.picked;
@@ -663,23 +889,11 @@ export class GameEngine {
       if (isNum(st.given)) this.stats.given = st.given;
       if (isNum(st.received)) this.stats.received = st.received;
     }
-    if (Array.isArray(h.chatHistory)) {
-      this.chatMessages = [];
-      for (const row of h.chatHistory) {
-        if (!row || typeof row !== 'object') continue;
-        const r = row as { role?: PlayerRole; name?: string; text?: string; ts?: number };
-        if (r.role && r.name && r.text) {
-          this.chatMessages.push({
-            id: ++this.chatSeq,
-            kind: 'msg',
-            role: r.role,
-            name: r.name,
-            text: r.text,
-            ts: isNum(r.ts) ? r.ts : Date.now(),
-          });
-        }
-      }
-    }
+    if (Array.isArray(h.chatHistory)) this.chat.loadHistory(h.chatHistory);
+    // Not announced: on join, running events show in the HUD instead of a toast each.
+    if (Array.isArray(h.worldEvents)) this.worldEvents.apply({ active: h.worldEvents }, false);
+    this.snow.hydrate(h.snowmen);
+    if (isNum(h.clockOffsetMs)) this.clockOffsetMs = h.clockOffsetMs;
   }
 
   private setPartner(info: { name?: unknown }): void {
@@ -711,7 +925,7 @@ export class GameEngine {
       this.startSuccess();
     } else if (this.phase === 'play' && !wasOnline && this.partner) {
       this.toast(known ? `${this.partner.name} is back 💞` : `${this.partner.name} joined you 💞`);
-      this.addSysChat(`${this.partner.name} ${known ? 'reconnected' : 'joined'}.`);
+      this.chat.addSys(`${this.partner.name} ${known ? 'reconnected' : 'joined'}.`);
       Sound.sfx('join');
     }
   }
@@ -721,10 +935,11 @@ export class GameEngine {
     if (!this.partner.online) return;
     this.partner.online = false;
     this.holding = false;
-    this.partnerTyping = false;
+    this.chat.partnerTyping = false;
+    this.couple.onPartnerLeft();
     if (this.phase === 'play') {
       this.toast(`${this.partner.name} left the world… waiting for them 🕊️`);
-      this.addSysChat(`${this.partner.name} disconnected.`);
+      this.chat.addSys(`${this.partner.name} disconnected.`);
       Sound.sfx('leave');
     }
     this.emit();
@@ -740,6 +955,7 @@ export class GameEngine {
             ? cleanText(d.message, 160)
             : 'The relay rejected the request.';
     if (this.phase === 'connecting') {
+      this.net.clearReconnectToken();
       this.net.stop();
       this.phase = 'menu';
       this.welcomeMsg = text;
@@ -786,15 +1002,15 @@ export class GameEngine {
     this.phase = 'play';
     cam.snap = true;
     this.bindGameInput();
-    if (this.chatMessages.length === 0) {
-      this.addSysChat(`Room “${this.net.room}”. Be gentle with each other 💕`);
+    if (this.chat.messages.length === 0) {
+      this.chat.addSys(`Room “${this.net.room}”. Be gentle with each other 💕`);
     } else {
-      this.addSysChat(`Rejoined room “${this.net.room}” 💕`);
+      this.chat.addSys(`Rejoined room “${this.net.room}” 💕`);
     }
     if (this.partner && !this.partner.online) {
-      this.addSysChat(`${this.partner.name} is offline for now.`);
+      this.chat.addSys(`${this.partner.name} is offline for now.`);
     }
-    this.unreadCount = 0;
+    this.chat.unread = 0;
     this.checkZone(true);
     this.updateHints();
     this.emit();
@@ -813,6 +1029,9 @@ export class GameEngine {
       picked: World.flowers.filter((f) => f.picked).map((f) => f.id),
       carved: Boolean(this.carved),
       holding: this.holding,
+      outfit: this.me.outfit,
+      held: this.me.held,
+      quilt: this.quilt,
     });
     this.lastSent = null;
   }
@@ -824,9 +1043,9 @@ export class GameEngine {
       P.snapTo(clamp(d.x, 0, MW * TS), clamp(d.y, 0, WH * TS));
       P.hasPos = true;
     }
-    if (typeof d.dir === 'string' && DIRS.has(d.dir)) P.dir = d.dir as Direction;
-    if (typeof d.pose === 'string' && POSES.has(d.pose)) {
-      P.setPose(d.pose as Pose, isNum(d.pl) && d.pl > 0 ? d.pl : 0);
+    if (isDirection(d.dir)) P.dir = d.dir;
+    if (isPose(d.pose)) {
+      P.setPose(d.pose, isNum(d.pl) && d.pl > 0 ? d.pl : 0);
     } else {
       P.clearPose();
     }
@@ -848,6 +1067,9 @@ export class GameEngine {
     }
     if (d.carved && !this.carved) this.carved = this.carveNames();
     if (d.holding === false) this.holding = false;
+    P.outfit = isOutfitId(d.outfit) ? d.outfit : null;
+    P.held = isCafeItem(d.held) ? d.held : null;
+    if (isQuiltTheme(d.quilt)) this.quilt = d.quilt;
     this.emit();
   }
 
@@ -863,7 +1085,7 @@ export class GameEngine {
     const s = {
       x: clamp(d.x, 0, MW * TS),
       y: clamp(d.y, 0, WH * TS),
-      dir: (typeof d.dir === 'string' && DIRS.has(d.dir) ? d.dir : P.dir) as Direction,
+      dir: isDirection(d.dir) ? d.dir : P.dir,
       moving: Boolean(d.moving),
       running: Boolean(d.running),
       rt: now(),
@@ -874,7 +1096,12 @@ export class GameEngine {
     }
     P.buf.push(s);
     if (P.buf.length > 30) P.buf.shift();
-    const pose = typeof d.pose === 'string' && POSES.has(d.pose) ? (d.pose as Pose) : null;
+    const outfit = isOutfitId(d.outfit) ? d.outfit : null;
+    if (outfit !== P.outfit) {
+      if (outfit === 'night' && this.partnerHere()) this.toast(`${P.name} changed into cozy nightwear 🌙`);
+      P.outfit = outfit;
+    }
+    const pose: Pose | null = isPose(d.pose) ? d.pose : null;
     if (pose !== P.pose) {
       if (pose) {
         P.setPose(
@@ -914,7 +1141,7 @@ export class GameEngine {
     const moved = Math.hypot(P.x - ox, P.y - oy) > dt * 8;
     P.dir = (b.length >= 2 ? b[1] : b[0]).dir;
     P.running = last.running;
-    P.moving = (last.moving || moved) && !P.pose;
+    P.moving = (last.moving || moved) && (!P.pose || WALKING_POSES.has(P.pose));
     P.t += dt;
     if (P.running && P.moving && Math.random() < dt * 8) {
       addFx({ type: 'p', kind: 'dust', x: P.x + rand(-3, 3), y: P.y, vx: 0, vy: -4, g: 0, life: 0.5 });
@@ -933,6 +1160,7 @@ export class GameEngine {
       pose: m.pose || null,
       pl: m.pose && isFinite(m.poseUntil) ? Math.round(m.poseUntil - tn) : 0,
       face: m.face || null,
+      outfit: m.outfit,
     };
     if (m.tpPending) s.tp = 1;
     const L = this.lastSent;
@@ -944,6 +1172,7 @@ export class GameEngine {
       L.moving !== s.moving ||
       L.running !== s.running ||
       L.pose !== s.pose ||
+      L.outfit !== s.outfit ||
       Boolean(s.tp);
     if (
       (changed && tn - this.lastSendT >= CONFIG.MOVE_SEND_MS) ||
@@ -961,7 +1190,7 @@ export class GameEngine {
   private inputEnabled(): boolean {
     const active = document.activeElement;
     const isInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
-    return this.phase === 'play' && !this.menuOpen && now() > this.freezeUntil && !isInput;
+    return this.phase === 'play' && !this.menuOpen && !this.mapOpen && now() > this.freezeUntil && !isInput;
   }
 
   private moveAxis(p: Player, dx: number, dy: number): void {
@@ -1003,11 +1232,16 @@ export class GameEngine {
     const p = this.me;
     if (!p) return;
     if (p.pose && tn > p.poseUntil) p.clearPose();
+    const carry = this.couple.carry();
+    if (carry && carry.rider === p.role && this.partner && this.partnerHere()) {
+      this.rideAlong(p, this.partner, dt);
+      return;
+    }
     let ix = 0;
     let iy = 0;
     let run = false;
     if (this.inputEnabled()) {
-      const k = this.keys;
+      const k = this.input.keys;
       ix = (k.right ? 1 : 0) - (k.left ? 1 : 0) + this.joy.x;
       iy = (k.down ? 1 : 0) - (k.up ? 1 : 0) + this.joy.y;
       run = Boolean(k.shift || this.joy.run || this.runToggle);
@@ -1025,24 +1259,20 @@ export class GameEngine {
       if (k >= 1) p.tween = null;
       moving = false;
     } else if (moving) {
+      this.couple.onLocalMove();
       if (p.pose === 'sit') this.standUp();
-      else if (p.pose) p.clearPose();
-      const sp = (run ? CONFIG.RUN : CONFIG.WALK) * dt;
+      else if (p.pose && !(carry && WALKING_POSES.has(p.pose))) p.clearPose();
+      // Got up from a bed or a cushion: step off the furniture first.
+      if (collides(p.x, p.y)) this.unstick(p);
+      // Carrying someone is a little slower.
+      const sp = (run ? CONFIG.RUN : CONFIG.WALK) * dt * (carry ? 0.78 : 1);
       this.moveAxis(p, ix * sp, 0);
       this.moveAxis(p, 0, iy * sp);
       p.dir =
         Math.abs(ix) > Math.abs(iy) ? (ix < 0 ? 'left' : 'right') : iy < 0 ? 'up' : 'down';
 
-      if (p.dir === 'up') {
-        const it = World.interact.find(
-          (i) => i.type === 'door' && Math.abs(p.x - i.x) < 9 && p.y - i.y < 8 && p.y - i.y > -10,
-        );
-        if (it && it.room !== undefined) this.enterRoom(it.room);
-      }
-      if (p.dir === 'down' && tAt(Math.floor(p.x / TS), Math.floor((p.y - 2) / TS)) === T.MAT) {
-        const R = World.rooms[p.area];
-        if (R && p.y > R.inside.y - 2) this.exitRoom(p.area);
-      }
+      const portal = walkPortalAt(p);
+      if (portal) this.usePortal(portal);
       if (run && Math.random() < dt * 9) {
         addFx({
           type: 'p',
@@ -1074,6 +1304,168 @@ export class GameEngine {
     }
   }
 
+  /** Steps off furniture (a bed, a cushion) to free ground, near (nx, ny) if given. */
+  private unstick(p: Player, nx = p.x, ny = p.y): void {
+    if (!collides(nx, ny) && (nx !== p.x || ny !== p.y)) {
+      p.x = nx;
+      p.y = ny;
+      return;
+    }
+    if (!collides(p.x, p.y)) return;
+    const f = findFree(nx, ny + 10, 64);
+    p.x = f.x;
+    p.y = f.y;
+  }
+
+  /** Being carried: stay with the carrier; any movement key means "let me down". */
+  private rideAlong(p: Player, carrier: Player, dt: number): void {
+    const jump = Math.hypot(carrier.x - p.x, carrier.y - p.y) > 120;
+    p.x = carrier.x;
+    p.y = carrier.y;
+    p.dir = carrier.dir;
+    p.moving = false;
+    p.running = false;
+    p.t += dt;
+    if (jump) {
+      p.tpPending = true;
+      cam.snap = true;
+      this.checkZone(true);
+    }
+    if (this.inputEnabled()) {
+      const k = this.input.keys;
+      if (k.up || k.down || k.left || k.right || Math.hypot(this.joy.x, this.joy.y) > 0.4) {
+        if (this.cooldown('getdown', 600)) this.couple.cancel();
+      }
+    }
+  }
+
+  /** Sit or lie down alone at a spot (E at a bed, café cushion or fireside). */
+  private takeSeat(spot: CoupleSpot): void {
+    const p = this.me;
+    const pose = SOLO_SEAT_POSE[spot.kind];
+    if (!p || !pose) return;
+    const seats = seatsFor(spot, pose);
+    let i = Math.abs(p.x - seats[0].x) <= Math.abs(p.x - seats[1].x) ? 0 : 1;
+    const P = this.partner;
+    if (P && this.partnerHere() && Math.hypot(P.x - seats[i].x, P.y - seats[i].y) < 6) i = 1 - i;
+    if (p.pose === 'sit') this.standUp();
+    p.tween = null;
+    p.x = seats[i].x;
+    p.y = seats[i].y;
+    p.setPose(pose, 0, i === 0 ? 'right' : 'left');
+    p.dir = pose === 'warmhands' ? 'up' : i === 0 ? 'right' : 'left';
+    Sound.sfx('pop');
+    const lines: Partial<Record<CoupleSpot['kind'], string>> = {
+      bed: 'You snuggle under the quilt 💤',
+      table: 'You sink into a soft floor cushion ☕',
+      hearth: 'You hold your hands out to the crackling fire 🔥',
+    };
+    const line = lines[spot.kind];
+    if (line) this.say(line);
+  }
+
+  /** True while sitting or lying alone at a spot (E or moving gets up). */
+  private seated(): boolean {
+    const p = this.me;
+    return Boolean(p && p.pose && !this.couple.isActive() && (p.pose === 'cafesit' || p.pose === 'warmhands' || LYING_POSES.has(p.pose)) && p.pose !== 'angel');
+  }
+
+  private getUp(): void {
+    const p = this.me;
+    if (!p) return;
+    p.clearPose();
+    this.unstick(p);
+  }
+
+  private openCafe(): void {
+    this.cafeOpen = true;
+    this.input.release();
+    this.emit();
+  }
+
+  closeCafe(): void {
+    if (!this.cafeOpen) return;
+    this.cafeOpen = false;
+    this.emit();
+  }
+
+  /** Orders from the café menu: the order goes into the local player's hand. */
+  orderCafe(id: string): void {
+    const p = this.me;
+    if (!p || !isCafeItem(id)) return;
+    const item = cafeItem(id);
+    p.held = id;
+    this.sendAction({ action: 'order', item: id });
+    Sound.sfx('chime');
+    this.toast(`${item.name} ${item.icon}, fresh and warm. Find a table for two 💕`);
+    this.cafeOpen = false;
+    this.emit();
+  }
+
+  private changeClothes(): void {
+    const p = this.me;
+    if (!p) return;
+    p.outfit = p.outfit === 'night' ? null : 'night';
+    burst(p.x, p.y - 16, 'spark', 8, ['#ffffff', '#e6d8f7'], 16, 30);
+    Sound.sfx('pop');
+    this.toast(p.outfit ? 'You changed into cozy nightwear 🌙' : 'Back in your day clothes ✨');
+    this.emit();
+  }
+
+  private setQuilt(theme: QuiltTheme, by: 'me' | 'partner' | null): void {
+    if (this.quilt === theme && by !== 'me') return;
+    this.quilt = theme;
+    const names: Record<QuiltTheme, string> = {
+      rose: 'the rose patchwork',
+      pine: 'the forest-green quilt',
+      sky: 'the sky-blue quilt',
+      honey: 'the honey-gold quilt',
+    };
+    if (by === 'me') {
+      this.sendAction({ action: 'decor', theme });
+      this.toast(`You spread ${names[theme]} over the bed 🛏️`);
+      Sound.sfx('pop');
+    } else if (by === 'partner') {
+      this.toast(`${this.pname()} changed the quilt to ${names[theme]} 🛏️`);
+    }
+  }
+
+  /** Couple actions for the toolbar: those without a spot, and snow ones only on snow. */
+  private coupleBar(): GameSnapshot['coupleBar'] {
+    const snowy = Boolean(this.me && MAP_BY_ID[this.me.mapId].weather === 'snow');
+    return (COUPLE_ACTIONS as readonly CoupleActionDef[])
+      .filter(
+        (a) =>
+          !coupleAnchors(a).length &&
+          (a.category !== 'intimate' || this.couple.intimate) &&
+          (!a.place?.snow || snowy),
+      )
+      .map((a) => ({ id: a.id, icon: a.icon, name: a.name, consent: a.consent }));
+  }
+
+  /** Which spot-bound couple actions to offer where the player stands. */
+  private updatePlace(): boolean {
+    const p = this.me;
+    let next: GameSnapshot['place'] = null;
+    if (p && this.partnerHere() && !this.couple.isActive()) {
+      const spot = spotNear(['bed', 'bonfire', 'bench', 'table', 'hearth'], p.x, p.y, 46);
+      if (spot) {
+        const actions = COUPLE_ACTIONS.filter(
+          (a) => coupleAnchors(a).includes(spot.kind) && (a.category !== 'intimate' || this.couple.intimate),
+        ).map((a) => ({ id: a.id, icon: a.icon, name: a.name }));
+        if (actions.length) {
+          const title = `At ${SPOT_NAMES[spot.kind]} with ${this.pname()}`;
+          next = { title, actions };
+        }
+      }
+    }
+    const key = next ? next.title + next.actions.map((a) => a.id).join() : '';
+    if (key === this.placeKey) return false;
+    this.placeKey = key;
+    this.place = next;
+    return true;
+  }
+
   private tweenTo(p: Player, x: number, y: number, dur: number): void {
     if (collides(x, y)) return;
     p.tween = { x0: p.x, y0: p.y, x1: x, y1: y, t0: now(), dur };
@@ -1087,7 +1479,8 @@ export class GameEngine {
     setTimeout(() => {
       const p = this.me;
       if (!p) return;
-      p.clearPose();
+      // Carrying the partner through a door: keep holding them.
+      if (!this.couple.carry()) p.clearPose();
       p.tween = null;
       p.x = x;
       p.y = y;
@@ -1100,20 +1493,11 @@ export class GameEngine {
     }, 190);
   }
 
-  private enterRoom(i: number): void {
+  /** Doors, exits, the boat...: fade out and arrive at the portal's destination. */
+  private usePortal(portal: Portal): void {
     if (!this.cooldown('door', 800)) return;
-    const R = World.rooms[i];
-    if (!R) return;
-    this.teleport(R.inside.x, R.inside.y - 4, 'up');
-    Sound.sfx('step');
-  }
-
-  private exitRoom(i: number): void {
-    if (!this.cooldown('door', 800)) return;
-    const R = World.rooms[i];
-    if (!R) return;
-    this.teleport(R.door.x, R.door.y + 6, 'down');
-    Sound.sfx('step');
+    this.teleport(portal.to.x, portal.to.y, portal.to.dir);
+    Sound.sfx(portal.sfx ?? 'step');
   }
 
   private checkZone(force: boolean): void {
@@ -1136,10 +1520,12 @@ export class GameEngine {
   private periodic(tn: number): void {
     const p = this.me;
     if (!p) return;
+    this.worldEvents.prune(Date.now());
+    this.checkNavArrival();
     for (const h of World.hearts) {
       if (!h.found && Math.hypot(h.x - p.x, h.y - 4 - p.y) < 13) {
         this.foundHeart(h.id, true);
-        this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'heart', id: h.id });
+        this.sendAction({ action: 'heart', id: h.id });
       }
     }
     for (const f of World.flowers) {
@@ -1171,14 +1557,43 @@ export class GameEngine {
 
     if (this.holding && (!this.partnerHere() || this.partnerDist() > 110)) {
       this.holding = false;
-      this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'hands', on: false });
+      this.sendAction({ action: 'hands', on: false });
       this.toast('You let go of each other’s hands');
       this.emit();
     }
+    this.couple.tick(tn);
+    this.tidyOutfits();
+    const placeChanged = this.updatePlace();
     const hintsChanged = this.updateHints();
-    if (hintsChanged || Boolean(prevNear) !== Boolean(this.near)) {
+    if (hintsChanged || placeChanged || Boolean(prevNear) !== Boolean(this.near)) {
       this.emit();
     }
+  }
+
+  /**
+   * Café orders stay in the café, nightwear stays indoors: leaving puts them away
+   * (each client tidies its own player; the partner's copy follows from PLAYER_MOVE).
+   */
+  private tidyOutfits(): void {
+    const p = this.me;
+    if (!p) return;
+    const map = MAP_BY_ID[p.mapId];
+    let changed = false;
+    if (p.held && map.id !== 'cushion_cafe') {
+      p.held = null;
+      changed = true;
+    }
+    if (p.outfit === 'night' && map.kind === 'outdoor') {
+      p.outfit = null;
+      changed = true;
+    }
+    const P = this.partner;
+    if (P && P.held && MAP_BY_ID[P.mapId].id !== 'cushion_cafe') P.held = null;
+    if (this.cafeOpen && map.id !== 'cushion_cafe') {
+      this.cafeOpen = false;
+      changed = true;
+    }
+    if (changed) this.emit();
   }
 
   private foundHeart(id: number, mine: boolean): void {
@@ -1207,61 +1622,7 @@ export class GameEngine {
   }
 
   private nearestInteractable(): Interactable | null {
-    const p = this.me;
-    if (!p) return null;
-    const area = p.area;
-    let best: Interactable | null = null;
-    let bd = Infinity;
-    const consider = (it: Interactable, d: number, r: number) => {
-      if (d < r && d < bd) {
-        bd = d;
-        best = it;
-      }
-    };
-    for (const it of World.interact) {
-      if (areaOf(it.x, it.y) !== area) continue;
-      if (it.type === 'exit' && p.y < it.y - 18) continue;
-      consider(it, Math.hypot(it.x - p.x, it.y - p.y), it.r || 20);
-    }
-    if (area < 0) {
-      for (const f of World.flowers) {
-        if (!f.picked) {
-          consider(
-            { type: 'flower', f, x: f.x, y: f.y, h: 18, label: 'Pick the ' + FLOWER_KINDS[f.kind].name },
-            Math.hypot(f.x - p.x, f.y - p.y) * 0.8,
-            16,
-          );
-        }
-      }
-      for (const t of World.trees) {
-        if (Math.abs(t.x - p.x) > 14) continue;
-        const dy = p.y - t.y;
-        if (dy > -3 && dy < 16) {
-          consider(
-            { type: 'tree', t, x: t.x, y: t.y, h: 40, label: 'Look up at the tree' },
-            Math.abs(t.x - p.x) + Math.abs(dy) * 0.5 + 4,
-            18,
-          );
-        }
-      }
-      if (!best) {
-        const vMap: Record<Direction, [number, number]> = {
-          up: [0, -1],
-          down: [0, 1],
-          left: [-1, 0],
-          right: [1, 0],
-        };
-        const v = vMap[p.dir];
-        const wx = p.x + v[0] * 14;
-        const wy = p.y - 3 + v[1] * 12;
-        if (tAt(Math.floor(wx / TS), Math.floor(wy / TS)) === T.WATER) {
-          best = { type: 'water', x: wx, y: wy + 6, h: 16, label: 'Skip a stone' };
-        }
-      }
-    }
-    if (best && best.type === 'bench' && p.pose === 'sit') best = { ...best, label: 'Stand up' };
-    if (best && best.type === 'carve' && this.carved) best = { ...best, label: 'Look at your initials' };
-    return best;
+    return nearestInteractable(this.game);
   }
 
   private say(text: string): void {
@@ -1274,207 +1635,64 @@ export class GameEngine {
       this.standUp();
       return;
     }
+    if (this.seated()) {
+      this.getUp();
+      return;
+    }
+    if (this.couple.isActive()) return;
     const it = this.near;
     if (!it || !this.cooldown('use', 350)) return;
-    const p = this.me;
-    const duo = this.partnerHere() && this.partnerDist() < 60;
+    useInteractable(this.game, it);
+  }
 
-    switch (it.type) {
-      case 'bench':
-        if (it.bench) this.sitOn(it.bench);
-        break;
-      case 'door':
-        if (it.room !== undefined) this.enterRoom(it.room);
-        break;
-      case 'exit':
-        if (it.room !== undefined) this.exitRoom(it.room);
-        break;
-      case 'flower': {
-        const f = it.f;
-        if (!f || f.picked) return;
-        f.picked = true;
-        f.regrowAt = now() + 120000;
-        this.inventory.push(f.kind);
-        this.stats.picked++;
-        this.stats.together++;
-        this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'pick', id: f.id, kind: f.kind });
-        burst(f.x, f.y - 8, 'petal', 8, PETAL_COLS);
-        Sound.sfx('pop');
-        this.toast(
-          `Picked a ${FLOWER_KINDS[f.kind].name} ${FLOWER_KINDS[f.kind].e}: ${this.inventory.length} in your bouquet`,
-        );
-        this.bouquetMilestone();
-        this.emit();
-        break;
+  /**
+   * Local behaviour for emotes beyond the floating icon / pose / heart burst that
+   * every emote gets from its definition in shared/content/emotes.ts.
+   **/
+  private readonly emoteExtras: Partial<Record<EmoteId, () => void>> = {
+    hug: () => {
+      if (this.couple.isActive()) return;
+      if (this.partnerDist() < CONFIG.NEAR + 8) this.startCouple('hug');
+      else this.toast(`Get closer to ${this.pname()} to hug 🫂`);
+    },
+    kiss: () => {
+      if (this.couple.isActive()) return;
+      if (this.partnerDist() < CONFIG.NEAR + 8) this.startCouple('kiss');
+      else if (this.partnerHere() && this.partner && this.me) {
+        const P = this.partner;
+        projectile(this.me, P, 'kiss', () => burst(P.x, P.y - 24, 'heart', 5, HEART_COLS));
+        this.sendAction({ action: 'blowkiss' });
+        Sound.sfx('kiss');
       }
-      case 'tree':
-        if (it.t) {
-          this.say(pick(TREE_LINES));
-          burst(
-            it.t.x,
-            it.t.y - 34,
-            'petal',
-            5,
-            it.t.kind === 'sakura' ? PETAL_COLS : ['#93cc8b', '#76b77b'],
-            18,
-            4,
-          );
-        }
-        break;
-      case 'water': {
-        const hops = 1 + Math.floor(Math.random() * 6);
-        this.say(duo ? 'The water mirrors you both 💞' : `You skip a stone: ${hops} hop${hops > 1 ? 's' : ''}! 🪨`);
-        this.skipStone(it.x, it.y - 6, hops);
-        this.net.send(WS_EVENTS.PLAYER_ACTION, {
-          action: 'skip',
-          x: Math.round(it.x),
-          y: Math.round(it.y - 6),
-          hops,
-        });
-        break;
-      }
-      case 'wish':
-        this.say(
-          pick([
-            'You toss a coin and wish for forever 💫',
-            'You wish for many more days like this ✨',
-            'You make a secret wish… 🤫💗',
-          ]),
-        );
-        this.stats.wishes++;
-        this.wishFx();
-        this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'wish' });
-        this.emit();
-        break;
-      case 'carve':
-        if (this.carved) {
-          this.say(`“${this.carved.a} ♥ ${this.carved.b}”, carved here forever 💕`);
-          break;
-        }
-        if (!this.partner) {
-          this.say('Wait for your partner, then carve your initials together 💕');
-          break;
-        }
-        this.carved = this.carveNames();
-        this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'carve' });
-        if (World.loveTree) {
-          burst(World.loveTree.x, World.loveTree.y - 20, 'bigheart', 8, HEART_COLS, 30, 50);
-        }
-        Sound.sfx('heart');
-        this.toast(`You carved “${this.carved.a} ♥ ${this.carved.b}” into the Love Tree 💕`);
-        this.emit();
-        break;
-      case 'spot':
-        if (it.piano) {
-          this.playPiano(p);
-          this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'piano' });
-          this.say('You play a tender little melody 🎹');
-        } else {
-          this.say(it.poem ? pick(POEMS) : (duo && it.duo) || it.say || '');
-        }
-        break;
-    }
-  }
-
-  private sitOn(b: { x: number; y: number; seats: [number, number] }): void {
-    const p = this.me;
-    const P = this.partner;
-    if (!p) return;
-    let seat = b.seats[0];
-    if (
-      this.partnerHere() &&
-      P &&
-      P.pose === 'sit' &&
-      Math.abs(P.y - (b.y - 1)) < 3 &&
-      Math.abs(P.x - b.seats[0]) < 4
-    ) {
-      seat = b.seats[1];
-    } else if (Math.abs(p.x - b.seats[1]) < Math.abs(p.x - b.seats[0])) {
-      seat = b.seats[1];
-    }
-    p.tween = null;
-    p.x = seat;
-    p.y = b.y - 1;
-    p.dir = 'down';
-    p.setPose('sit', 0);
-    p.sitBench = b as typeof p.sitBench;
-    Sound.sfx('pop');
-  }
-
-  private bouquetMilestone(): void {
-    const n = this.stats.together;
-    if ([5, 10, 20].includes(n)) {
-      this.toast(`Together you have gathered ${n} flowers 💐`);
-    }
-  }
-
-  private skipStone(x: number, y: number, hops: number): void {
-    Sound.sfx('plop');
-    const dirLeft = this.me && this.me.dir === 'left';
-    const dirUp = this.me && this.me.dir === 'up';
-    for (let i = 0; i < hops; i++) {
-      setTimeout(() => {
-        addFx({
-          type: 'ripple',
-          x: x + i * 7 * (dirLeft ? -1 : 1),
-          y: y + (dirUp ? -i * 4 : 0),
-          life: 1.1,
-        });
-      }, i * 140);
-    }
-  }
-
-  private wishFx(): void {
-    const f = World.fountain;
-    if (!f) return;
-    Sound.sfx('wish');
-    burst(f.x, f.y - 30, 'spark', 10, ['#fff', '#fff1a8', '#ffd1dc'], 26, 40);
-    burst(f.x, f.y - 20, 'coin', 1, ['#f5c542'], 4, 50);
-  }
-
-  private playPiano(p: Player): void {
-    Sound.sfx('piano');
-    for (let i = 0; i < 8; i++) {
-      setTimeout(() => {
-        burst(p.x + rand(-10, 10), p.y - 30, 'note', 1, ['#b49bff', '#ff7aa2', '#7fa7d9'], 10, 30);
-      }, i * 220);
-    }
-  }
+    },
+    rose: () => this.giveFlower(),
+    dance: () => this.startDance(),
+  };
 
   doEmote(id: string): void {
     if (this.phase !== 'play' || !this.me || !this.cooldown('emote', 300)) return;
+    if (!isEmoteId(id)) return;
     const em = EMOTE_BY_ID[id];
     const p = this.me;
-    if (!em) return;
-    if (p.pose === 'sit' && id !== 'heart' && id !== 'love' && id !== 'smile' && id !== 'laugh' && id !== 'cry') {
-      this.standUp();
-    }
-    floatEmoji(p, em.e);
+    if (p.pose === 'sit' && !em.allowWhileSitting) this.standUp();
+    this.showEmote(p, em);
     this.net.send(WS_EVENTS.PLAYER_EMOTE, { emote: id });
     Sound.sfx('pop');
-    if (POSE_FOR[id] && p.pose !== 'sit') p.setPose(...POSE_FOR[id]);
-    if (id === 'heart' || id === 'love') burst(p.x, p.y - 26, 'heart', 4, HEART_COLS, 14, 30);
+    this.emoteExtras[id]?.();
+  }
 
-    const d = this.partnerDist();
-    if (id === 'hug') {
-      if (d < CONFIG.NEAR + 8) this.startCouple('hug');
-      else this.toast(`Get closer to ${this.pname()} to hug 🫂`);
-    }
-    if (id === 'kiss') {
-      if (d < CONFIG.NEAR + 8) this.startCouple('kiss');
-      else if (this.partnerHere() && this.partner) {
-        const P = this.partner;
-        projectile(p, P, 'kiss', () => burst(P.x, P.y - 24, 'heart', 5, HEART_COLS));
-        this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'blowkiss' });
-        Sound.sfx('kiss');
-      }
-    }
-    if (id === 'rose') this.giveFlower();
-    if (id === 'dance') this.startDance();
+  private showEmote(p: Player, em: EmoteDef): void {
+    floatEmoji(p, em.icon);
+    if (em.pose && p.pose !== 'sit' && !this.couple.isActive()) p.setPose(em.pose.id, em.pose.ms);
+    if (em.heartBurst) burst(p.x, p.y - 26, 'heart', 4, HEART_COLS, 14, 30);
   }
 
   primaryAction(): void {
-    if (!this.inputEnabled() || !this.me) return;
+    if (!this.inputEnabled() || !this.me || this.couple.isActive()) return;
+    if (this.seated()) {
+      this.getUp();
+      return;
+    }
     if (this.partnerDist() < CONFIG.NEAR + 8) {
       this.doEmote('hug');
       return;
@@ -1486,7 +1704,7 @@ export class GameEngine {
     if (this.me.z > 0 || !this.cooldown('hop', 350)) return;
     this.me.vz = 150;
     Sound.sfx('hop');
-    this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'hop' });
+    this.sendAction({ action: 'hop' });
   }
 
   private startCouple(kind: 'hug' | 'kiss'): void {
@@ -1496,7 +1714,7 @@ export class GameEngine {
     const mx = (a.x + b.x) / 2;
     const my = (a.y + b.y) / 2;
     const left = a.x <= b.x ? a.role : b.role;
-    this.net.send(WS_EVENTS.PLAYER_ACTION, {
+    this.sendAction({
       action: kind,
       mx: Math.round(mx),
       my: Math.round(my),
@@ -1508,17 +1726,14 @@ export class GameEngine {
   private applyCouple(kind: 'hug' | 'kiss', mx: number, my: number, left: PlayerRole): void {
     const dur = kind === 'hug' ? 2800 : 2000;
     const gap = kind === 'hug' ? 5 : 5.5;
-    for (const p of [this.me, this.partner]) {
-      if (!p) continue;
-      const isLeft = p.role === left;
-      if (p.pose === 'sit' && p === this.me) this.standUp();
-      p.setPose(kind, dur, isLeft ? 'right' : 'left');
-      p.dir = isLeft ? 'right' : 'left';
-      if (p === this.me) this.tweenTo(p, mx + (isLeft ? -gap : gap), my, 220);
-    }
+    placeCouple(this.coupleHost, { male: kind, female: kind }, dur, gap, mx, my, left);
     if (kind === 'hug') {
       burst(mx, my - 28, 'bigheart', 5, HEART_COLS, 22, 40);
       Sound.sfx('heart');
+      if (this.snow.justFought()) {
+        this.snow.snowHug(mx, my);
+        this.toast('A snowy hug after the fight ❄️🫂');
+      }
     } else {
       setTimeout(() => {
         burst(mx, my - 24, 'bigheart', 3, ['#ff5c8a'], 6, 40);
@@ -1536,7 +1751,7 @@ export class GameEngine {
     if (couple && this.partner && this.partner.pose !== 'sit') {
       this.partner.setPose('dance', 6000);
     }
-    this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'dance', couple });
+    this.sendAction({ action: 'dance', couple });
     this.danceFx(couple);
   }
 
@@ -1561,7 +1776,7 @@ export class GameEngine {
     }
     const kind = this.inventory.length ? this.inventory.pop()! : 'rose';
     this.stats.given++;
-    this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'rose', kind });
+    this.sendAction({ action: 'rose', kind });
     const P = this.partner;
     projectile(this.me, P, kind, () => {
       burst(P.x, P.y - 22, 'petal', 12, PETAL_COLS, 26, 30);
@@ -1571,11 +1786,50 @@ export class GameEngine {
     this.emit();
   }
 
+  /** Ask the partner for a couple action (shared/content/couple-actions.ts). */
+  requestCouple(id: string): void {
+    if (this.phase !== 'play' || !this.me || !this.cooldown('couple', 400)) return;
+    this.couple.request(id);
+  }
+
+  respondCouple(accept: boolean): void {
+    this.couple.respond(accept);
+  }
+
+  /** Withdraw a pending request or stop the running couple action. */
+  cancelCouple(): void {
+    this.couple.cancel();
+  }
+
+  toggleIntimate(): void {
+    this.couple.toggleIntimate();
+  }
+
+  /** Sends a PLAYER_ACTION and counts its stat locally (the server counts the real one). */
+  private sendAction(data: { action: ActionId } & Record<string, unknown>): boolean {
+    const sent = this.net.send(WS_EVENTS.PLAYER_ACTION, data);
+    const stat = ACTION_BY_ID[data.action]?.stat;
+    if (sent && stat) this.bumpStat(stat);
+    return sent;
+  }
+
+  private bumpStat(stat: string): void {
+    this.coupleStats[stat] = (this.coupleStats[stat] ?? 0) + 1;
+  }
+
+  /** F: throw a snowball (snowy maps only). */
+  throwSnowball(): void {
+    if (!this.inputEnabled() || !this.me || this.couple.isActive() || this.seated()) return;
+    if (!this.snow.canThrow() || !this.cooldown('snowball', 480)) return;
+    if (this.me.pose === 'sit') this.standUp();
+    this.snow.throw();
+  }
+
   toggleHands(): void {
     if (this.phase !== 'play' || !this.me) return;
     if (this.holding) {
       this.holding = false;
-      this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'hands', on: false });
+      this.sendAction({ action: 'hands', on: false });
       this.emit();
       return;
     }
@@ -1584,239 +1838,53 @@ export class GameEngine {
       return;
     }
     this.holding = true;
-    this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'hands', on: true });
+    this.sendAction({ action: 'hands', on: true });
     burst((this.me.x + this.partner.x) / 2, this.me.y - 14, 'heart', 4, HEART_COLS);
     Sound.sfx('kiss');
     this.emit();
   }
 
   private onEmote(d: Record<string, unknown>): void {
-    if (!this.partner || typeof d.emote !== 'string') return;
-    const em = EMOTE_BY_ID[d.emote];
-    if (!em) return;
-    const P = this.partner;
-    floatEmoji(P, em.e);
-    if (POSE_FOR[d.emote] && P.pose !== 'sit') P.setPose(...POSE_FOR[d.emote]);
-    if (d.emote === 'heart' || d.emote === 'love') burst(P.x, P.y - 26, 'heart', 4, HEART_COLS, 14, 30);
+    if (!this.partner || !isEmoteId(d.emote)) return;
+    this.showEmote(this.partner, EMOTE_BY_ID[d.emote]);
     if (this.partnerHere()) Sound.sfx('pop');
   }
 
   private onAction(d: Record<string, unknown>): void {
     const P = this.partner;
-    if (!P || !this.me) return;
-    const here = this.partnerHere();
-    switch (d.action) {
-      case 'hug':
-      case 'kiss': {
-        if (!isNum(d.mx) || !isNum(d.my) || (d.left !== 'male' && d.left !== 'female')) return;
-        if (here && Math.hypot(d.mx - this.me.x, d.my - this.me.y) < 80) {
-          this.applyCouple(d.action, d.mx, d.my, d.left);
-        } else {
-          P.setPose(d.action, d.action === 'hug' ? 2800 : 2000, d.left === P.role ? 'right' : 'left');
-        }
-        if (here) this.toast(d.action === 'hug' ? `${P.name} hugs you 🫂` : `${P.name} kisses you 😘`);
-        break;
-      }
-      case 'blowkiss':
-        if (here) {
-          const me = this.me;
-          projectile(P, me, 'kiss', () => {
-            burst(me.x, me.y - 24, 'heart', 6, HEART_COLS);
-            this.toast(`${P.name} blew you a kiss 😘`);
-          });
-          Sound.sfx('kiss');
-        }
-        break;
-      case 'hands':
-        this.holding = Boolean(d.on) && here;
-        if (d.on && here) {
-          this.toast(`${P.name} takes your hand 🤝`);
-          Sound.sfx('kiss');
-        }
-        this.emit();
-        break;
-      case 'dance':
-        P.setPose('dance', 6000);
-        if (d.couple && here && this.partnerDist() < CONFIG.NEAR_FAR + 30 && !this.me.moving) {
-          if (this.me.pose === 'sit') this.standUp();
-          this.me.setPose('dance', 6000);
-        }
-        if (here) this.danceFx(Boolean(d.couple));
-        break;
-      case 'rose': {
-        const kind: FlowerKindKey =
-          typeof d.kind === 'string' && d.kind in FLOWER_KINDS ? (d.kind as FlowerKindKey) : 'rose';
-        this.stats.received++;
-        const me = this.me;
-        const land = () => {
-          burst(me.x, me.y - 22, 'petal', 12, PETAL_COLS, 26, 30);
-          this.toast(`${P.name} gave you a ${FLOWER_KINDS[kind].name} ${FLOWER_KINDS[kind].e}`);
-          Sound.sfx('chime');
-        };
-        if (here) projectile(P, me, kind, land);
-        else land();
-        this.emit();
-        break;
-      }
-      case 'hop':
-        P.vz = 150;
-        break;
-      case 'heart':
-        if (isNum(d.id)) this.foundHeart((d.id as number) | 0, false);
-        break;
-      case 'pick': {
-        const f = World.flowers[(d.id as number) | 0];
-        if (f && !f.picked) {
-          f.picked = true;
-          f.regrowAt = now() + 120000;
-          this.stats.together++;
-          if (here) burst(f.x, f.y - 8, 'petal', 6, PETAL_COLS);
-          this.bouquetMilestone();
-          this.emit();
-        }
-        break;
-      }
-      case 'carve':
-        if (!this.carved) {
-          this.carved = this.carveNames();
-          this.toast(`${P.name} carved “${this.carved.a} ♥ ${this.carved.b}” into the Love Tree 💕`);
-          Sound.sfx('heart');
-          this.emit();
-        }
-        break;
-      case 'skip':
-        if (isNum(d.x) && isNum(d.y) && here) {
-          const hops = clamp((d.hops as number) | 0, 1, 6);
-          Sound.sfx('plop');
-          for (let i = 0; i < hops; i++) {
-            setTimeout(() => {
-              addFx({ type: 'ripple', x: (d.x as number) + i * 7, y: d.y as number, life: 1.1 });
-            }, i * 140);
-          }
-        }
-        break;
-      case 'wish':
-        if (here) this.wishFx();
-        this.stats.wishes++;
-        this.toast(`${P.name} made a wish at the fountain ✨`);
-        this.emit();
-        break;
-      case 'piano':
-        if (here) this.playPiano(P);
-        break;
-      case 'photo':
-        this.toast(`${P.name} took a photo of you two 📸`);
-        if (here) {
-          this.flashKey++;
-          this.emit();
-        }
-        break;
-    }
-  }
-
-  private addSysChat(text: string): void {
-    this.chatMessages.push({
-      id: ++this.chatSeq,
-      kind: 'sys',
-      text,
-      ts: Date.now(),
-    });
-    if (this.chatMessages.length > 200) this.chatMessages.shift();
+    const me = this.me;
+    if (!P || !me || typeof d.action !== 'string') return;
+    const handler = this.actionHandlers[d.action as ActionId];
+    if (!handler) return;
+    handler({ d, P, me, here: this.partnerHere() });
+    const stat = ACTION_BY_ID[d.action as ActionId].stat;
+    if (stat) this.bumpStat(stat);
   }
 
   sendChat(raw: string): void {
-    const text = cleanText(raw, 200);
-    if (!text || !this.me) return;
-    const ts = Date.now();
-    this.net.send(WS_EVENTS.CHAT_MESSAGE, { text, ts });
-    this.sendTyping(false);
-    this.chatMessages.push({
-      id: ++this.chatSeq,
-      kind: 'msg',
-      role: this.net.role,
-      name: this.net.name,
-      text,
-      ts,
-    });
-    if (this.chatMessages.length > 200) this.chatMessages.shift();
-    this.me.bubble = { text, until: now() + 5000 };
-    this.emit();
+    this.chat.send(raw);
   }
 
   sendTyping(typing: boolean): void {
-    if (this.phase !== 'play') return;
-    if (this.localTypingTimer) {
-      clearTimeout(this.localTypingTimer);
-      this.localTypingTimer = null;
-    }
-    if (typing) {
-      if (!this.localTyping) {
-        this.localTyping = true;
-        this.net.send(WS_EVENTS.TYPING_STATUS, { typing: true });
-      }
-      this.localTypingTimer = setTimeout(() => this.sendTyping(false), 2000);
-    } else if (this.localTyping) {
-      this.localTyping = false;
-      this.net.send(WS_EVENTS.TYPING_STATUS, { typing: false });
-    }
-  }
-
-  private onPartnerTyping(typing: boolean): void {
-    if (this.typingTimeout) clearTimeout(this.typingTimeout);
-    this.partnerTyping = typing;
-    if (typing) {
-      this.typingTimeout = setTimeout(() => {
-        this.partnerTyping = false;
-        this.emit();
-      }, 3000);
-    }
-    this.emit();
-  }
-
-  private onChat(d: Record<string, unknown>): void {
-    if (!this.partner) return;
-    const text = cleanText(d.text, 240);
-    if (!text) return;
-    const ts = isNum(d.ts) && Math.abs(d.ts - Date.now()) < 864e5 ? d.ts : Date.now();
-    this.partnerTyping = false;
-    this.chatMessages.push({
-      id: ++this.chatSeq,
-      kind: 'msg',
-      role: this.partner.role,
-      name: this.partner.name,
-      text,
-      ts,
-    });
-    if (this.chatMessages.length > 200) this.chatMessages.shift();
-    this.partner.bubble = { text, until: now() + 5000 };
-    if (!this.chatOpen) this.unreadCount++;
-    Sound.sfx('msg');
-    this.emit();
+    this.chat.sendTyping(typing);
   }
 
   openChat(): void {
-    if (this.phase !== 'play') return;
-    this.chatOpen = true;
-    this.keys = {};
-    this.unreadCount = 0;
-    this.emit();
+    this.chat.openPanel();
   }
 
   closeChat(): void {
-    this.chatOpen = false;
-    this.sendTyping(false);
-    this.emit();
+    this.chat.closePanel();
   }
 
   toggleChat(): void {
-    if (this.chatOpen) this.closeChat();
-    else this.openChat();
+    this.chat.togglePanel();
   }
 
   openMenu(): void {
     if (this.phase !== 'play') return;
     this.menuOpen = true;
-    this.keys = {};
+    this.input.release();
     this.emit();
   }
 
@@ -1826,20 +1894,79 @@ export class GameEngine {
   }
 
   toggleMap(): void {
-    this.bigMap = !this.bigMap;
+    if (this.phase !== 'play' && !this.mapOpen) return;
+    this.mapOpen = !this.mapOpen;
+    this.input.release();
     this.emit();
+  }
+
+  closeMap(): void {
+    if (!this.mapOpen) return;
+    this.mapOpen = false;
+    this.emit();
+  }
+
+  /** What the map explorer needs: spaces, the ground image, and where the player is. */
+  explorerData(): {
+    spaces: ExplorerSpace[];
+    ground: HTMLCanvasElement;
+    current: ExplorerSpace;
+    place: string;
+    coords: string;
+  } | null {
+    if (!this.worldBuilt || !this.me) return null;
+    const spaces = explorerSpaces();
+    const me = this.me;
+    const m = MAP_BY_ID[me.mapId];
+    const tx = Math.floor(me.x / TS) - m.origin.x;
+    const ty = Math.floor(me.y / TS) - m.origin.y;
+    return {
+      spaces,
+      ground: this.ground,
+      current: explorerSpaceFor(me.mapId, spaces),
+      place: placeAt(me.x, me.y).name,
+      coords: `${m.name} · ${tx}, ${ty}`,
+    };
+  }
+
+  /** Live state for the map explorer (read every frame while it is open). */
+  explorerLive(): Omit<ExplorerLive, 'selected'> {
+    return { me: this.me, partner: this.partner, visited: this.visited, nav: this.navTarget };
+  }
+
+  /** Points the on-screen guide arrow at a place (null to stop). Never moves the player. */
+  setNavTarget(target: { x: number; y: number; name: string } | null): void {
+    this.navTarget = target;
+    if (target) this.toast(`🧭 Showing the way to ${target.name}`);
+    this.emit();
+  }
+
+  /** Clears the guide once the player arrives. */
+  private checkNavArrival(): void {
+    const t = this.navTarget;
+    const p = this.me;
+    if (!t || !p) return;
+    if (sameSpace(mapIdAt(t.x, t.y), p.mapId) && Math.hypot(t.x - p.x, t.y - p.y) < 40) {
+      this.navTarget = null;
+      this.toast(`📍 You've arrived: ${t.name}`);
+      Sound.sfx('chime');
+    }
   }
 
   toggleSound(): void {
     Sound.init();
     Sound.setEnabled(!Sound.enabled);
-    if (this.playerId) void updatePlayerPreferences(this.playerId, { sound: Sound.enabled });
+    if (this.playerId && this.net.reconnectToken) {
+      void updatePlayerPreferences(this.playerId, { sound: Sound.enabled }, this.net.reconnectToken);
+    }
     this.emit();
   }
 
   toggleMusic(): void {
     Sound.setMusic(!Sound.musicOn);
-    if (this.playerId) void updatePlayerPreferences(this.playerId, { music: Sound.musicOn });
+    if (this.playerId && this.net.reconnectToken) {
+      void updatePlayerPreferences(this.playerId, { music: Sound.musicOn }, this.net.reconnectToken);
+    }
     this.emit();
   }
 
@@ -1859,22 +1986,9 @@ export class GameEngine {
     this.joy.run = run;
   }
 
-  takePhoto(): void {
+  takePhoto(title = ''): void {
     if (this.phase !== 'play' || !this.canvas || !this.ctx || !this.cooldown('photo', 1500)) return;
-    renderWorld(this.ctx, now(), {
-      phase: this.phase,
-      me: this.me,
-      partner: this.partner,
-      holding: this.holding,
-      carved: this.carved,
-      near: this.near,
-      fadeFlash: this.fadeFlash,
-      skyNow: this.skyNow,
-      isTouch: this.isTouch,
-      emo: EMO,
-      ground: this.ground,
-      spr: this.spr,
-    });
+    renderWorld(this.ctx, now(), this.renderState());
     const W = this.canvas.width;
     const H = this.canvas.height;
     const pad = Math.round(Math.min(W, H) * 0.03);
@@ -1893,7 +2007,7 @@ export class GameEngine {
       c.font = `600 ${Math.round(cap * 0.2)}px ui-rounded, "Segoe UI", system-ui, sans-serif`;
       c.fillStyle = '#7a5a78';
       c.fillText(
-        `Two Souls · ${this.zone ? this.zone.name : ''} · ${new Date().toLocaleDateString()}`,
+        `Two Souls · ${title ? `${title} · ` : ''}${this.zone ? this.zone.name : ''} · ${new Date().toLocaleDateString()}`,
         (W + pad * 2) / 2,
         H + pad + cap * 0.82,
       );
@@ -1910,27 +2024,13 @@ export class GameEngine {
     });
     this.flashKey++;
     Sound.sfx('photo');
-    this.toast('📸 Photo saved');
-    this.net.send(WS_EVENTS.PLAYER_ACTION, { action: 'photo' });
+    this.toast(title ? `📸 ${title}, saved` : '📸 Photo saved');
+    this.sendAction({ action: 'photo' });
     this.emit();
   }
 
   private toast(text: string): void {
-    const id = ++this.toastSeq;
-    this.toasts.push({ id, text, leaving: false });
-    if (this.toasts.length > 4) this.toasts.shift();
-    this.emit();
-    setTimeout(() => {
-      const target = this.toasts.find((t) => t.id === id);
-      if (target) {
-        target.leaving = true;
-        this.emit();
-      }
-      setTimeout(() => {
-        this.toasts = this.toasts.filter((t) => t.id !== id);
-        this.emit();
-      }, 320);
-    }, 3400);
+    this.toasts.push(text);
   }
 
   private updateHints(): boolean {
@@ -1941,7 +2041,9 @@ export class GameEngine {
       parts.push({ kbd: 'WASD', text: 'move' }, { kbd: 'Shift', text: 'run' });
     }
     const d = this.partnerDist();
+    if (this.seated()) parts.push({ kbd: 'E', text: 'get up' });
     parts.push({ kbd: 'Space', text: d < CONFIG.NEAR + 8 ? 'hug' : 'hop' });
+    if (this.snow.canThrow()) parts.push({ kbd: 'F', text: 'snowball' });
     if (this.holding) parts.push({ kbd: 'H', text: 'let go' });
     else if (d < CONFIG.NEAR + 16) parts.push({ kbd: 'H', text: 'hold hands' });
     parts.push({ kbd: 'Enter', text: 'chat' });
@@ -1955,76 +2057,35 @@ export class GameEngine {
   }
 
   private bindGameInput(): void {
-    if (this.ac) this.ac.abort();
-    this.ac = new AbortController();
-    const opt = { signal: this.ac.signal };
-
-    window.addEventListener(
-      'keydown',
-      (e) => {
-        const k = e.key;
-        const lk = k.toLowerCase();
-        const active = document.activeElement;
-        const typing = Boolean(active && active.tagName === 'INPUT');
-        if (typing) {
-          if (k === 'Escape') {
-            e.preventDefault();
-            this.closeChat();
-          }
-          return;
-        }
-        if (k === 'Escape') {
-          e.preventDefault();
-          if (this.chatOpen) this.closeChat();
-          else if (this.bigMap) this.toggleMap();
-          else if (this.menuOpen) this.closeMenu();
-          else this.openMenu();
-          return;
-        }
-        if (this.menuOpen) return;
-        if (k === 'Enter') {
-          e.preventDefault();
-          this.openChat();
-          return;
-        }
-        if (KEYMAP[lk]) {
-          this.keys[KEYMAP[lk]] = true;
-          e.preventDefault();
-        }
-        if (k === 'Shift') this.keys.shift = true;
-        if (k === ' ') e.preventDefault();
-        if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-        if (lk === 'e') this.interact();
-        else if (k === ' ') this.primaryAction();
-        else if (lk === 'h') this.toggleHands();
-        else if (lk === 'm') this.toggleMap();
-        else if (lk === 'p') this.takePhoto();
-        else if (/^[0-9]$/.test(k)) {
-          this.doEmote(EMOTES[(+k + 9) % 10].id);
-        }
+    this.input.bind({
+      back: () => {
+        if (this.chat.open) this.closeChat();
+        else if (this.cafeOpen) this.closeCafe();
+        else if (this.mapOpen) this.toggleMap();
+        else if (this.menuOpen) this.closeMenu();
+        else this.openMenu();
       },
-      opt,
-    );
-
-    window.addEventListener(
-      'keyup',
-      (e) => {
-        const lk = e.key.toLowerCase();
-        if (KEYMAP[lk]) this.keys[KEYMAP[lk]] = false;
-        if (e.key === 'Shift') this.keys.shift = false;
+      isMenuOpen: () => this.menuOpen || this.mapOpen || this.cafeOpen,
+      isMapOpen: () => this.mapOpen,
+      openChat: () => this.openChat(),
+      closeChat: () => this.closeChat(),
+      answerCouple: (accept) => {
+        if (!this.couple.snapshot().incoming) return false;
+        this.respondCouple(accept);
+        return true;
       },
-      opt,
-    );
-
-    window.addEventListener(
-      'blur',
-      () => {
-        this.keys = {};
+      interact: () => this.interact(),
+      primaryAction: () => this.primaryAction(),
+      toggleHands: () => this.toggleHands(),
+      toggleMap: () => this.toggleMap(),
+      takePhoto: () => this.takePhoto(),
+      throwSnowball: () => this.throwSnowball(),
+      emoteSlot: (slot) => {
+        const em = EMOTES[slot];
+        if (em) this.doEmote(em.id);
       },
-      opt,
-    );
-
-    window.addEventListener('online', () => this.net.reconnectNow(), opt);
+      reconnect: () => this.net.reconnectNow(),
+    });
   }
 
   private frame(tn: number): void {
@@ -2033,10 +2094,13 @@ export class GameEngine {
     if (dt > 0.1) dt = 0.1;
     if (dt <= 0) return;
 
-    this.skyNow = sky();
+    this.skyNow = sky(this.clockOffsetMs);
+    if (!this.worldBuilt) return;
     if (this.phase === 'play' && this.me) {
       this.updateLocal(dt, tn);
       if (this.partner && this.partner.online) this.updateRemote(this.partner, dt, tn);
+      if (this.me) trackSnowTrail(this.me, tn);
+      if (this.partner && this.partner.online) trackSnowTrail(this.partner, tn);
       this.netTick(tn);
       if (tn - this.lastCheck > 120) {
         this.lastCheck = tn;
@@ -2045,12 +2109,13 @@ export class GameEngine {
       }
       if (tn - this.lastMini > 100 && this.minimapCanvas) {
         this.lastMini = tn;
-        drawMinimap(this.minimapCanvas, this.miniBase, tn, this.me, this.partner);
+        drawMinimap(this.minimapCanvas, tn, this.me, this.partner);
       }
     }
 
     updateFx(dt, tn);
-    updateAmbient(dt, tn, !this.me || this.me.area < 0 || this.phase !== 'play');
+    updateEventFx(dt, this.eventFx());
+    updateAmbient(dt, tn, !this.me || MAP_BY_ID[this.me.mapId].kind === 'outdoor' || this.phase !== 'play');
     for (const h of World.houses) {
       h.smokeT = (h.smokeT || 0) - dt;
       if (h.smokeT < 0) {
@@ -2083,20 +2148,7 @@ export class GameEngine {
     updateCamera(dt, tn, this.phase, this.me);
 
     if (this.ctx) {
-      renderWorld(this.ctx, tn, {
-        phase: this.phase,
-        me: this.me,
-        partner: this.partner,
-        holding: this.holding,
-        carved: this.carved,
-        near: this.near,
-        fadeFlash: this.fadeFlash,
-        skyNow: this.skyNow,
-        isTouch: this.isTouch,
-        emo: EMO,
-        ground: this.ground,
-        spr: this.spr,
-      });
+      renderWorld(this.ctx, tn, this.renderState());
     }
     Sound.music();
   }

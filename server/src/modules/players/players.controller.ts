@@ -1,30 +1,7 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
-import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
+import { IsBoolean, IsOptional } from 'class-validator';
+import { RoomAuthGuard } from '../../common/guards/room-auth.guard';
 import { PlayersService } from './players.service';
-import { PlayerRole } from '../../../../shared/events';
-
-class UpsertPlayerDto {
-  @IsString()
-  @MaxLength(16)
-  name!: string;
-
-  @IsIn(['male', 'female'])
-  role!: PlayerRole;
-
-  @IsString()
-  @MaxLength(32)
-  roomCode!: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(64)
-  clientId?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(32)
-  avatar?: string;
-}
 
 class UpdatePreferencesDto {
   @IsOptional()
@@ -36,14 +13,10 @@ class UpdatePreferencesDto {
   music?: boolean;
 }
 
+@UseGuards(RoomAuthGuard)
 @Controller('api/players')
 export class PlayersController {
   constructor(private readonly playersService: PlayersService) {}
-
-  @Post()
-  createOrUpdate(@Body() dto: UpsertPlayerDto) {
-    return this.playersService.upsertPlayer(dto);
-  }
 
   @Get('room/:roomCode')
   findByRoom(@Param('roomCode') roomCode: string) {
