@@ -101,6 +101,16 @@ When you ask your partner for a moment together and they haven't answered yet, y
 - **Lie down from any side of a bed.** The E prompt and the bed's buttons now show whether you stand below the bed or beside it.
 - **Fun 💕:** a new moment in bed. The quilt rocks up and down over both of you while hearts float up, then the screen softly fades and you cuddle. Like the other tender moments, your partner has to accept (or you insist with 12 taps, if they allowed it).
 - The quilt now fits each bed's size.
+- **Fun has four positions**, switched with **1, 2, 3, 4** (or the buttons on the status pill), always under the quilt:
+  1. side by side;
+  2. he leans over her;
+  3. sitting up together against the headboard;
+  4. she's on his lap facing him.
+
+  Either of you can switch, and both screens always show the same position. It now lasts longer before the fade.
+- **Grown-up look in bed:** adult faces and proportions when you're lying in bed or in a Fun position.
+- **Show tender scenes** (menu): turn it off and tender scenes fade to black on your screen only.
+- No photos while Fun is playing.
 
 ## Fixed
 

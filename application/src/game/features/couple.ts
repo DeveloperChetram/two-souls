@@ -73,16 +73,25 @@ export interface CoupleSnapshot {
   intimateEnabled: boolean;
   /** We let the partner insist on intimate actions. */
   insistIntimate: boolean;
+  /** Show tender scenes (else a fade to black while one plays, on this screen only). */
+  showTender: boolean;
+  /** 'Fun' is playing and this screen hides it (showTender off). */
+  hideScene: boolean;
+  /** 'Fun': the position (1-4) while it plays, else 0. */
+  funPos: number;
 }
 
 /** What the renderer draws for the running couple action. */
 export interface CoupleRender {
   overlay: { kind: CoupleOverlay; spot: CoupleSpot | null; left: PlayerRole } | null;
   carry: { carrier: PlayerRole; rider: PlayerRole; kind: 'piggyback' | 'arms' } | null;
+  /** 'Fun' in bed: the position (1 = side by side, 2-4 drawn by systems/fun-scene.ts). */
+  funPos: number;
 }
 
 const INTIMATE_KEY = 'twoSouls.intimateEnabled';
 const INSIST_INTIMATE_KEY = 'twoSouls.insistIntimate';
+const SHOW_TENDER_KEY = 'twoSouls.showTender';
 /** Same reach the engine uses for hugs. */
 const REQUEST_REACH = 42 + 8;
 
@@ -150,6 +159,9 @@ export class CoupleController {
   private intimateEnabled = readIntimatePref();
 
   private insistIntimate = readPref(INSIST_INTIMATE_KEY, import.meta.env.DEV);
+  private showTender = readPref(SHOW_TENDER_KEY, true);
+  /** 'Fun' position while it plays (1-4). */
+  private funPos = 1;
 
   constructor(private readonly host: CoupleHost) {}
 
@@ -242,6 +254,29 @@ export class CoupleController {
     this.host.send(WS_EVENTS.COUPLE_PREFS, { insistIntimate: this.insistIntimate && this.intimateEnabled });
   }
 
+  /** 'Fun' is playing. */
+  funActive(): boolean {
+    return this.active?.action === 'bed_fun';
+  }
+
+  /** Switch the 'Fun' position (1-4); `send`: tell the partner. */
+  setFunPos(pos: number, send: boolean): void {
+    if (!this.funActive() || !Number.isInteger(pos) || pos < 1 || pos > 4 || pos === this.funPos) return;
+    this.funPos = pos;
+    if (send) this.host.send(WS_EVENTS.PLAYER_ACTION, { action: 'funpos', pos });
+    this.host.emit();
+  }
+
+  toggleShowTender(): void {
+    this.showTender = !this.showTender;
+    try {
+      localStorage.setItem(SHOW_TENDER_KEY, this.showTender ? '1' : '0');
+    } catch {
+      // storage unavailable: keep the in-memory choice
+    }
+    this.host.emit();
+  }
+
   toggleInsistIntimate(): void {
     this.insistIntimate = !this.insistIntimate;
     try {
@@ -298,6 +333,7 @@ export class CoupleController {
     return {
       overlay: def.overlay ? { kind: def.overlay, spot: a.spot, left: a.left } : null,
       carry: this.carry(),
+      funPos: a.action === 'bed_fun' ? this.funPos : 0,
     };
   }
 
@@ -417,6 +453,9 @@ export class CoupleController {
       momentFade: Boolean(act && act.fx === 'moment' && !act.scene),
       scene: a && a.fade !== 'none' ? { fade: a.fade, text: a.caption, key: this.sceneKey } : null,
       outgoingId: this.outgoing?.action ?? null,
+      showTender: this.showTender,
+      hideScene: this.funActive() && !this.showTender,
+      funPos: this.funActive() ? this.funPos : 0,
       intimateEnabled: this.intimateEnabled,
       insistIntimate: this.insistIntimate,
     };
@@ -502,6 +541,7 @@ export class CoupleController {
     const dur = isNum(d.durationMs) ? d.durationMs || Infinity : def.durationMs;
     const kinds = coupleAnchors(def);
     const spot = kinds.length ? spotAt(kinds, d.mx, d.my) : null;
+    this.funPos = 1;
     this.active = {
       id: d.id,
       action: d.action,

@@ -318,6 +318,21 @@ export function HudOverlay({ snap }: HudOverlayProps) {
                   : 'move or X to stop'}
             </small>
           </span>
+          {snap.couple.funPos > 0 && (
+            <span className="fun-pos" role="group" aria-label="Position">
+              {[1, 2, 3, 4].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={snap.couple.funPos === n ? 'on' : ''}
+                  title={`Position ${n}${snap.isTouch ? '' : ` (${n})`}`}
+                  onClick={() => gameEngine.setFunPos(n)}
+                >
+                  {n}
+                </button>
+              ))}
+            </span>
+          )}
           {!snap.isTouch && <kbd className="stop-key">X</kbd>}
           <button type="button" title={snap.isTouch ? 'Stop' : 'Stop (X)'} onClick={() => gameEngine.cancelCouple()}>
             <Icon name="close" size={13} />
@@ -391,6 +406,12 @@ export function HudOverlay({ snap }: HudOverlayProps) {
         <span className="wb-label">Actions</span>
         <kbd>Q</kbd>
       </button>
+
+      {snap.couple.hideScene && (
+        <div id="tenderVeil" aria-hidden="true">
+          <span>💞</span>
+        </div>
+      )}
 
       {snap.wheelOpen && <ActionWheel snap={snap} />}
 

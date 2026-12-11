@@ -1,6 +1,6 @@
 import type { QuiltTheme } from '@shared/content';
 import { cafeItem, drawCafeItem, isCafeItem } from '../features/cafe';
-import { FUN_FRAMES_PER_S } from '../char-hd';
+import { drawFunFigures, FUN_FRAMES_PER_S } from '../char-hd';
 import { drawChar, paletteFor, type Player } from '../player';
 import type { CoupleSpot } from '../world';
 
@@ -106,6 +106,92 @@ export function drawBedQuilt(
     F(P.top, Math.round(a.x) - 1, y0 + 4, Math.round(b.x - a.x) + 1, 3);
     F(P.skin, Math.round(b.x) - 1, y0 + 4, 3, 3);
   }
+}
+
+/**
+ * 'Fun' positions 2-4 (switched with 1-4): the two drawn together (char-hd.ts
+ * drawFunFigures), under the quilt, which covers them to the waist or the shoulders and
+ * rises and falls with them. Nothing but heads, shoulders and nightwear shows.
+ */
+export function drawFunScene(
+  c: CanvasRenderingContext2D,
+  spot: CoupleSpot,
+  theme: QuiltTheme,
+  under: readonly Player[],
+  pos: 2 | 3 | 4,
+  tn: number,
+  adult: boolean,
+): void {
+  const him = under.find((p) => p.role === 'male');
+  const her = under.find((p) => p.role === 'female');
+  if (!him || !her) return;
+  const q = QUILTS[theme];
+  const foot = spot.foot;
+  const W = foot ? foot.w - 6 : 38;
+  const x0 = foot ? Math.round(foot.x) + 3 : Math.round(spot.x) - 19;
+  const base = Math.round(spot.y) + 3;
+  const bottom = foot ? Math.round(foot.y + foot.h) - 4 : base + 26;
+  const pt = (tn - him.poseStart) / 1000;
+  const k = (Math.floor(pt * (pos === 3 ? 2.4 : FUN_FRAMES_PER_S)) % 4 + 4) % 4;
+  drawFunFigures(c, Math.round(spot.x), Math.round(spot.y), {
+    pos,
+    frame: k,
+    adult,
+    him: { role: 'male', outfit: him.wearing(), pal: paletteFor('male', him.wearing()) },
+    her: { role: 'female', outfit: her.wearing(), pal: paletteFor('female', her.wearing()) },
+    himLeft: him.x <= her.x,
+  });
+  // Where the quilt starts: their chests (2), their laps (3), their shoulders (4).
+  const top = pos === 2 ? base + 1 : pos === 3 ? base + 3 : base - 3;
+  quiltBlock(c, q, x0, top, W, bottom - top);
+  if (pos === 3) return;
+  // A bulge rising and falling with them: over both (2), over her on his lap (4).
+  const lift = pos === 2 ? [0, 2, 3, 2][k] : [0, 1, 2, 1][k];
+  const herLeft = her.x < him.x;
+  const cx = pos === 2 ? Math.round(spot.x) : Math.round(spot.x) + (herLeft ? -4 : 4);
+  const hw = pos === 2 ? 16 : 10;
+  const hx0 = Math.max(x0, cx - hw);
+  const hx1 = Math.min(x0 + W, cx + hw);
+  const ht = top + 2 - lift;
+  const F = (col: string, x: number, y: number, w: number, h: number) => {
+    c.fillStyle = col;
+    c.fillRect(x, y, w, h);
+  };
+  F(q.dark, hx0, ht + 1, hx1 - hx0, 9 + lift);
+  F(q.main, hx0 + 1, ht, hx1 - hx0 - 2, 8 + lift);
+  F(q.light, hx0 + 2, ht, hx1 - hx0 - 4, 1);
+  F('#fbf6ee', hx0 + 1, ht - 2, hx1 - hx0 - 2, 2);
+  c.fillStyle = 'rgba(0,0,0,.12)';
+  c.fillRect(hx0 + 1, ht + 9 + lift, hx1 - hx0 - 2, 1);
+}
+
+/** A rectangle of patchwork quilt with its folded-down sheet along the top. */
+function quiltBlock(
+  c: CanvasRenderingContext2D,
+  q: (typeof QUILTS)[QuiltTheme],
+  x0: number,
+  y0: number,
+  W: number,
+  H: number,
+): void {
+  const F = (col: string, x: number, y: number, w: number, h: number) => {
+    c.fillStyle = col;
+    c.fillRect(x, y, w, h);
+  };
+  F(q.dark, x0, y0 + 2, W, H - 2);
+  F(q.main, x0, y0 + 2, W, H - 4);
+  const cols = Math.floor((W - 2) / 7);
+  const rows = Math.floor((H - 6) / 6);
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      if ((gx + gy) % 2) F(q.light, x0 + 2 + gx * 7, y0 + 6 + gy * 6, 6, 5);
+      else if ((gx * 3 + gy) % 4 === 0) F(q.patch, x0 + 2 + gx * 7, y0 + 6 + gy * 6, 6, 5);
+    }
+  }
+  c.fillStyle = 'rgba(255,255,255,.35)';
+  for (let x = x0 + 2; x < x0 + W - 2; x += 3) c.fillRect(x, y0 + 5, 1, 1);
+  F('#fbf6ee', x0, y0, W, 3);
+  F('#e8ddd0', x0, y0 + 3, W, 1);
 }
 
 /** A Kullu shawl around two players sitting side by side. */

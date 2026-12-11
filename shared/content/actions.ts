@@ -66,6 +66,8 @@ export const ACTIONS = [
   { id: 'snowman', requiresPartner: true, maxPartnerDist: NEAR_FAR + 90, cooldownMs: 700 },
   { id: 'order', cooldownMs: 800 },
   { id: 'decor', cooldownMs: 500 },
+  /** 'Fun' in bed: which position (1-4), so both see the same scene. */
+  { id: 'funpos', cooldownMs: 200 },
 ] as const satisfies readonly ActionDef[];
 
 export type ActionId = (typeof ACTIONS)[number]['id'];

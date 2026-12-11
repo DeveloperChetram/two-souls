@@ -26,6 +26,13 @@ export function getApiBaseUrl(): string {
   return '';
 }
 
+/**
+ * Adult look for the characters in bed (lying down, the 'Fun' positions): grown-up
+ * proportions and faces instead of the small cute style. TESTING: set to false to
+ * compare with the original look.
+ */
+export const IS_ADULT_ACTIVATED = true;
+
 export const CONFIG = {
   get DEFAULT_WS_URL() {
     return getDefaultWsUrl();

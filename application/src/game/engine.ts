@@ -516,6 +516,7 @@ export class GameEngine {
       openCafe: () => e.openCafe(),
       changeClothes: () => e.changeClothes(),
       setQuilt: (theme, by) => e.setQuilt(theme, by),
+      setFunPos: (pos, by) => e.couple.setFunPos(pos, by === 'me'),
       get quilt() {
         return e.quilt;
       },
@@ -2322,7 +2323,20 @@ export class GameEngine {
     this.selfie = { ...sf, saved: true };
   }
 
+  /** 'Fun' in bed: switch position (the on-screen 1-4 buttons). */
+  setFunPos(pos: number): void {
+    this.couple.setFunPos(pos, true);
+  }
+
+  toggleShowTender(): void {
+    this.couple.toggleShowTender();
+  }
+
   takePhoto(title = ''): void {
+    if (this.couple.funActive()) {
+      this.toast('No photos during tender moments 💞');
+      return;
+    }
     if (this.phase !== 'play' || !this.canvas || !this.ctx || !this.cooldown('photo', 1500)) return;
     renderWorld(this.ctx, now(), this.renderState());
     const W = this.canvas.width;
@@ -2384,6 +2398,7 @@ export class GameEngine {
     else if (d < CONFIG.NEAR + 16) parts.push({ kbd: 'H', text: 'hold hands' });
     const c = this.couple.snapshot();
     if (c.outgoing?.insist && !c.active) parts.push({ kbd: 'Tab', text: 'insist' });
+    if (c.funPos) parts.push({ kbd: '1-4', text: 'position' });
     if (c.active || c.outgoing) parts.push({ kbd: 'X', text: c.active?.carrying ? 'put down' : c.active ? 'stop' : 'take back' });
     else parts.push({ kbd: 'Q', text: 'actions' });
     parts.push({ kbd: 'Enter', text: 'chat' });
@@ -2422,6 +2437,11 @@ export class GameEngine {
       takePhoto: () => this.takePhoto(),
       throwSnowball: () => this.throwSnowball(),
       emoteSlot: (slot) => {
+        // 'Fun' in bed: 1-4 switch position.
+        if (this.couple.funActive() && slot <= 3) {
+          this.couple.setFunPos(slot + 1, true);
+          return;
+        }
         const em = EMOTES[slot];
         if (em) this.doEmote(em.id);
       },

@@ -225,5 +225,6 @@ export function createActionHandlers(deps: ActionDeps): Record<ActionId, ActionH
     order: ({ data: d }) => (typeof d.item === 'string' && CAFE_ITEMS.has(d.item) ? { item: d.item } : null),
 
     decor: ({ data: d }) => (isQuiltTheme(d.theme) ? { theme: d.theme } : null),
+    funpos: ({ data: d }) => (Number.isInteger(d.pos) && (d.pos as number) >= 1 && (d.pos as number) <= 4 ? { pos: d.pos } : null),
   };
 }

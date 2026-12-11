@@ -155,6 +155,10 @@ export function createPartnerActionHandlers(game: GameContext): Record<ActionId,
       if (isQuiltTheme(d.theme)) game.setQuilt(d.theme, 'partner');
     },
 
+    funpos: ({ d }) => {
+      if (isNum(d.pos)) game.setFunPos(d.pos, 'partner');
+    },
+
     photo: ({ P, here }) => {
       game.toast(`${P.name} took a photo of you two 📸`);
       if (here) {

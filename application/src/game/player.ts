@@ -9,6 +9,7 @@ import {
 } from '@shared/content';
 import type { Direction, PlayerRole, Pose } from '@shared/events';
 import { drawHd, FUN_FRAMES_PER_S, type HdMode } from './char-hd';
+import { IS_ADULT_ACTIVATED } from './config';
 import { now } from './utils';
 import { type MapId, mapIdAt } from '@shared/content';
 import type { BenchObj } from './world';
@@ -187,7 +188,7 @@ export function drawChar(
       X + (turned ? (face === 'right' ? 1 : -1) : 0),
       Y,
       0,
-      { ...base, dir: turned ? face : 'down', mode: 'idle', frame, pose },
+      { ...base, dir: turned ? face : 'down', mode: 'idle', frame, pose, adult: IS_ADULT_ACTIVATED },
       false,
     );
     return;

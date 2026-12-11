@@ -391,7 +391,7 @@ export const COUPLE_ACTIONS = [
     category: 'intimate',
     consent: true,
     maxPartnerDist: CLOSE + 16,
-    durationMs: 16000,
+    durationMs: 45000,
     poses: { initiator: 'bedfun', partner: 'bedfun' },
     gap: 0,
     fx: 'hearts',
@@ -400,9 +400,10 @@ export const COUPLE_ACTIONS = [
     arrange: 'seats',
     overlay: 'quilt',
     place: { anchors: ['bed'] },
+    // Positions switch with 1-4 while it plays (application: systems/fun-scene.ts).
     scene: [
-      { at: 10500, fade: 'black', text: '💞' },
-      { at: 12300, fade: 'none', poses: { initiator: 'bedcuddle', partner: 'bedcuddle' } },
+      { at: 38000, fade: 'black', text: '💞' },
+      { at: 40500, fade: 'none', poses: { initiator: 'bedcuddle', partner: 'bedcuddle' } },
     ],
     text: {
       request: '{name} wants to have some fun under the quilt 😘',

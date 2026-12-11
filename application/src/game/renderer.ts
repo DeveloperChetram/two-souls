@@ -18,7 +18,16 @@ import {
 import type { CoupleRender } from './features/couple';
 import { bedOf } from './features/couple-spots';
 import { drawSnowman } from './features/snow-play';
-import { drawBedQuilt, drawCarry, drawHeld, drawSharedBlanket, drawTableCups, QUILT_SORT_DY } from './systems/couple-scene';
+import {
+  drawBedQuilt,
+  drawCarry,
+  drawFunScene,
+  drawHeld,
+  drawSharedBlanket,
+  drawTableCups,
+  QUILT_SORT_DY,
+} from './systems/couple-scene';
+import { IS_ADULT_ACTIVATED } from './config';
 import { drawEventFx } from './systems/event-fx';
 import { drawSnowTrail } from './systems/snow-trail';
 import { minimapBase, minimapPosition, minimapViewFor, spaceRects } from './maps/runtime';
@@ -479,8 +488,12 @@ export function renderWorld(
   const carry = state.couple?.carry ?? null;
   const carrier = carry ? byRole(carry.carrier) : null;
   const rider = carry ? byRole(carry.rider) : null;
+  // 'Fun' positions 2-4: the two are drawn together with their bed's quilt (below).
+  const funPos = state.couple?.funPos ?? 0;
+  const funBed = funPos > 1 && players.length === 2 && players.every((p) => p.pose === 'bedfun') ? bedOf(players[0]) : null;
   for (const p of players) {
     if (p === rider && carrier) continue;
+    if (funBed && bedOf(p) === funBed) continue;
     if (p === carrier && rider && carry) {
       list.push({ y: p.y, draw: () => drawCarry(ctx, p, rider, carry.kind, tn) });
       continue;
@@ -491,6 +504,11 @@ export function renderWorld(
   for (const sp of World.spots) {
     if (sp.kind !== 'bed' || !inView(sp.x, sp.y)) continue;
     const under = players.filter((p) => bedOf(p) === sp);
+    if (funBed === sp && under.length === 2) {
+      const pos = funPos as 2 | 3 | 4;
+      list.push({ y: sp.y + QUILT_SORT_DY, draw: () => drawFunScene(ctx, sp, state.quilt, under, pos, tn, IS_ADULT_ACTIVATED) });
+      continue;
+    }
     list.push({ y: sp.y + QUILT_SORT_DY, draw: () => drawBedQuilt(ctx, sp, state.quilt, under, tn) });
   }
   const ov = state.couple?.overlay;

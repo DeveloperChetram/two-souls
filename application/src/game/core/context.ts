@@ -67,5 +67,7 @@ export interface GameContext {
   changeClothes(): void;
   /** Sets the homestay quilt; `by` = who changed it (null: quietly, e.g. on sync). */
   setQuilt(theme: QuiltTheme, by: 'me' | 'partner' | null): void;
+  /** 'Fun' in bed: switch position (1-4), from us or from the partner. */
+  setFunPos(pos: number, by: 'me' | 'partner'): void;
   readonly quilt: QuiltTheme;
 }

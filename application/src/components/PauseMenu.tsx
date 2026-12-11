@@ -145,6 +145,18 @@ export function PauseMenu({ snap }: PauseMenuProps) {
             <button
               type="button"
               className="btn"
+              id="mShowTender"
+              title="When off, tender scenes in bed fade to black on your screen"
+              onClick={() => gameEngine.toggleShowTender()}
+            >
+              Show tender scenes: {snap.couple.showTender ? 'On' : 'Off'}
+            </button>
+          )}
+
+          {snap.couple.intimateEnabled && (
+            <button
+              type="button"
+              className="btn"
               id="mInsist"
               title={`When on, ${snap.partnerName || 'your partner'} can keep tapping to win you over for tender moments too (you can still push back or say no)`}
               onClick={() => gameEngine.toggleInsistIntimate()}

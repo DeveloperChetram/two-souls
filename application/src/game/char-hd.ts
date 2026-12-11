@@ -69,6 +69,8 @@ export interface HdFrame {
   cam?: boolean;
   /** Carried in arms ('cradled'): seen from the front, from behind, or from the side. */
   carryView?: 'front' | 'back' | 'side' | null;
+  /** Grown-up look (in bed, config IS_ADULT_ACTIVATED): adult face and proportions. */
+  adult?: boolean;
 }
 
 /** Sprite size in art pixels, and where the feet are. Even numbers keep it pixel-aligned. */
@@ -105,7 +107,7 @@ const cache = new Map<string, HTMLCanvasElement>();
 
 /** The frame's sprite (W x H art pixels, feet at AX, AY), drawn on first use. */
 function sprite(f: HdFrame): HTMLCanvasElement {
-  const key = `${f.role}|${f.outfit ?? ''}|${f.dir}|${f.mode}|${f.frame}|${f.blink ? 1 : 0}|${f.pose ?? ''}|${f.side ?? ''}|${f.cam ? 1 : 0}|${f.carryView ?? ''}`;
+  const key = `${f.role}|${f.outfit ?? ''}|${f.dir}|${f.mode}|${f.frame}|${f.blink ? 1 : 0}|${f.pose ?? ''}|${f.side ?? ''}|${f.cam ? 1 : 0}|${f.carryView ?? ''}|${f.adult ? 1 : 0}`;
   let s = cache.get(key);
   if (!s) {
     s = mk(W, H, (c) => paint(c, f));
@@ -1538,14 +1540,19 @@ function paintInBed(g0: Ctx, f: HdFrame): void {
   const br = fun ? 0 : f.frame;
   const g = fun ? shift(g0, 0, [0, -2, -3, -2][f.frame % 4]) : g0;
   const hairD = shade(P.hair, -0.3);
-  // Shoulders, peeking out above the quilt.
-  g.R(-12, 2 - br, 24, 7, P.top);
-  g.R(-12, 2 - br, 24, 1, P.topH);
-  g.R(8, 3 - br, 4, 6, P.topD);
+  // Shoulders, peeking out above the quilt (broader for him, narrower for her, grown up).
+  const sw = f.adult ? (fem ? 11 : 14) : 12;
+  g.R(-sw, 2 - br, sw * 2, 7, P.top);
+  g.R(-sw, 2 - br, sw * 2, 1, P.topH);
+  g.R(sw - 4, 3 - br, 4, 6, P.topD);
   if (P.pattern && !fem) g.R(-12, 5 - br, 24, 1, P.pattern);
   if (P.pattern && fem) for (const x of [-8, -2, 5]) g.P(x, 5 - br, P.pattern);
   if (f.pose === 'bedcuddle' || fun) {
     // Turned toward the partner, foreheads close.
+    if (f.adult) {
+      headSideAdult(g, f, 0, -20, true, true);
+      return;
+    }
     if (fem) {
       g.R(0, -15, 12, 20, P.hair);
       g.R(8, -14, 3, 18, hairD);
@@ -1569,6 +1576,10 @@ function paintInBed(g0: Ctx, f: HdFrame): void {
     g.P(14, 3, hairD);
   }
   const awake = f.pose === 'awake';
+  if (f.adult) {
+    headFrontAdult(g, f, -20, awake ? { ...FACE, mouth: 'smile', blush: true } : { ...FACE, eyes: 'closed' }, f.blink);
+    return;
+  }
   headFront(
     g,
     f,
@@ -1577,6 +1588,263 @@ function paintInBed(g0: Ctx, f: HdFrame): void {
     f.blink,
     false,
   );
+}
+
+// ---------------------------------------------------------------- grown-up heads
+
+/**
+ * A grown-up face from the front (config IS_ADULT_ACTIVATED): a longer face with a
+ * jaw and chin, smaller eyes with whites and brows, a nose, lips; neat hair for him,
+ * long hair for her. `ht` is the top of the face (skin), the neck reaches ht + 22.
+ */
+function headFrontAdult(g: Ctx, f: HdFrame, ht: number, face: Face, blink = false): void {
+  const P = f.pal;
+  const fem = f.role === 'female';
+  const hairD = shade(P.hair, -0.3);
+  if (fem) {
+    // Long hair behind the face, down to the shoulders.
+    g.R(-10, ht + 2, 20, 21, P.hair);
+    g.R(7, ht + 4, 3, 19, hairD);
+  }
+  // Neck, face, jaw narrowing to the chin.
+  g.R(-3, ht + 18, 6, 4, P.skinD);
+  g.R(-2, ht + 18, 3, 4, P.skin);
+  rounded(g, -8, ht, 16, 15, P.skin, 2);
+  g.R(-7, ht + 15, 14, 1, P.skin);
+  g.R(-6, ht + 16, 12, 1, P.skin);
+  g.R(-4, ht + 17, 8, 1, P.skin);
+  g.R(-2, ht + 18, 4, 1, P.skinD);
+  g.R(6, ht + 3, 1, 12, P.skinD);
+  g.P(5, ht + 16, P.skinD);
+  g.R(-9, ht + 7, 1, 4, P.skin);
+  g.R(8, ht + 7, 1, 4, P.skinD);
+  // Eyes (whites and irises), lashes for her; closed: a soft line.
+  const shut = blink && face.eyes === 'open' ? 'closed' : face.eyes;
+  for (const x of [-6, 3]) {
+    if (shut === 'open') {
+      g.R(x, ht + 9, 3, 1, '#fff8f4');
+      g.R(x + (x < 0 ? 1 : 0), ht + 9, 2, 1, EYE);
+      g.R(x, ht + 8, 3, 1, shade(P.skinD, -0.1));
+      if (fem) g.P(x < 0 ? x - 1 : x + 3, ht + 8, EYE);
+    } else if (shut === 'happy') {
+      g.P(x, ht + 10, EYE);
+      g.P(x + 1, ht + 9, EYE);
+      g.P(x + 2, ht + 10, EYE);
+    } else {
+      g.R(x, ht + 10, 3, 1, EYE);
+      if (fem) g.P(x < 0 ? x - 1 : x + 3, ht + 9, EYE);
+    }
+  }
+  g.R(-6, ht + 6, 3, 1, hairD);
+  g.R(3, ht + 6, 3, 1, hairD);
+  // Nose, cheeks, lips.
+  g.P(0, ht + 11, P.skinD);
+  g.P(0, ht + 12, P.skinD);
+  g.R(-1, ht + 13, 2, 1, P.skinD);
+  if (face.blush || fem) {
+    g.R(-6, ht + 12, 2, 1, BLUSH);
+    g.R(4, ht + 12, 2, 1, BLUSH);
+  }
+  if (fem) {
+    g.R(-2, ht + 15, 4, 1, shade(MOUTH, -0.08));
+    g.R(-1, ht + 16, 2, 1, shade(MOUTH, 0.18));
+  } else {
+    g.R(-2, ht + 15, 4, 1, shade(P.skinD, -0.2));
+  }
+  if (face.mouth !== 'smile' || face.blush) {
+    g.P(-3, ht + 14, P.skinD);
+    g.P(2, ht + 14, P.skinD);
+  }
+  // Hair.
+  if (fem) {
+    g.R(-8, ht - 4, 16, 1, P.hair);
+    g.R(-9, ht - 3, 18, 4, P.hair);
+    g.R(-10, ht, 3, 20, P.hair);
+    g.R(7, ht, 3, 20, P.hair);
+    g.R(-8, ht + 1, 7, 3, P.hair);
+    g.R(2, ht + 1, 5, 2, P.hair);
+    g.R(-7, ht - 3, 6, 1, P.hairH);
+    g.R(-10, ht + 3, 1, 15, P.hairH);
+    g.R(9, ht + 2, 1, 18, hairD);
+  } else {
+    g.R(-7, ht - 4, 14, 1, P.hair);
+    g.R(-8, ht - 3, 16, 4, P.hair);
+    g.R(-9, ht - 1, 2, 8, P.hair);
+    g.R(7, ht - 1, 2, 8, hairD);
+    g.R(-8, ht + 1, 10, 2, P.hair);
+    g.R(2, ht + 1, 4, 1, P.hair);
+    g.R(-5, ht - 3, 5, 1, P.hairH);
+    g.P(-3, ht - 1, P.hairH);
+  }
+}
+
+/** A grown-up face in profile, facing left (`hx` moves it across). */
+function headSideAdult(g: Ctx, f: HdFrame, hx: number, ht: number, closed: boolean, blush: boolean): void {
+  const P = f.pal;
+  const fem = f.role === 'female';
+  const hairD = shade(P.hair, -0.3);
+  if (fem) {
+    g.R(hx + 1, ht + 2, 8, 21, P.hair);
+    g.R(hx + 7, ht + 3, 2, 20, hairD);
+  }
+  g.R(hx - 1, ht + 16, 5, 6, P.skinD);
+  rounded(g, hx - 7, ht, 14, 16, P.skin, 2);
+  g.R(hx - 6, ht + 16, 9, 1, P.skin);
+  g.R(hx - 7, ht + 14, 3, 3, P.skin); // chin
+  g.R(hx - 9, ht + 8, 2, 4, P.skin); // nose
+  g.P(hx - 9, ht + 11, P.skinD);
+  g.R(hx - 5, ht + 17, 7, 1, P.skinD);
+  g.R(hx - 8, ht + 13, 2, 1, fem ? shade(MOUTH, 0.05) : shade(P.skinD, -0.2)); // lips
+  if (closed) g.R(hx - 6, ht + 9, 3, 1, EYE);
+  else {
+    g.R(hx - 6, ht + 8, 2, 1, '#fff8f4');
+    g.P(hx - 6, ht + 8, EYE);
+  }
+  if (fem) g.P(hx - 7, ht + 8, EYE);
+  g.R(hx - 6, ht + 6, 3, 1, hairD);
+  if (blush || fem) g.R(hx - 5, ht + 11, 3, 1, BLUSH);
+  g.R(hx + 2, ht + 7, 2, 4, P.skin); // ear
+  g.P(hx + 3, ht + 8, P.skinD);
+  if (fem) {
+    g.R(hx - 6, ht - 4, 13, 1, P.hair);
+    g.R(hx - 7, ht - 3, 16, 4, P.hair);
+    g.R(hx + 2, ht + 1, 7, 20, P.hair);
+    g.R(hx - 7, ht + 1, 5, 3, P.hair);
+    g.R(hx - 4, ht - 3, 6, 1, P.hairH);
+  } else {
+    g.R(hx - 6, ht - 4, 12, 1, P.hair);
+    g.R(hx - 7, ht - 3, 15, 4, P.hair);
+    g.R(hx + 1, ht + 1, 7, 7, P.hair);
+    g.R(hx - 7, ht + 1, 4, 2, P.hair);
+    g.R(hx + 5, ht, 3, 8, hairD);
+    g.R(hx - 4, ht - 3, 5, 1, P.hairH);
+  }
+}
+
+// ---------------------------------------------------------------- 'Fun' positions 2-4
+
+export interface FunPerson {
+  role: PlayerRole;
+  outfit: OutfitId | null;
+  pal: HdPalette;
+}
+
+/**
+ * The two in bed for 'Fun' positions 2-4 (systems/fun-scene.ts draws the quilt over
+ * them; only heads, shoulders and nightwear show above it). Anchor: the pillow line.
+ * 2: he leans over her, she lies on her back; 3: sitting up together against the
+ * headboard; 4: she sits on his lap facing him, the quilt round them to the shoulders.
+ */
+export interface FunFigures {
+  pos: 2 | 3 | 4;
+  frame: number;
+  adult: boolean;
+  him: FunPerson;
+  her: FunPerson;
+  /** He is on the left of the bed (seat 0). */
+  himLeft: boolean;
+}
+
+const FW = 96;
+const FH = 84;
+const FAX = 48;
+const FAY = 60;
+const funCache = new Map<string, HTMLCanvasElement>();
+
+/** Draws the figures of a 'Fun' position at world (x, y) = the bed's pillow line. */
+export function drawFunFigures(c: CanvasRenderingContext2D, x: number, y: number, o: FunFigures): void {
+  const key = `${o.pos}|${o.frame}|${o.adult ? 1 : 0}|${o.him.role}${o.him.outfit ?? ''}|${o.her.outfit ?? ''}|${o.himLeft ? 1 : 0}`;
+  let s = funCache.get(key);
+  if (!s) {
+    s = mk(FW, FH, (cc) => paintFun(cc, o));
+    funCache.set(key, s);
+  }
+  const m = c.getTransform();
+  const sc = Math.hypot(m.a, m.b) || 1;
+  c.drawImage(s, Math.round(x * sc) / sc - FAX / 2, Math.round(y * sc) / sc - FAY / 2, FW / 2, FH / 2);
+}
+
+function paintFun(c: CanvasRenderingContext2D, o: FunFigures): void {
+  // Drawn with him on the left; mirrored when he is on the right.
+  const flip = !o.himLeft;
+  const g: Ctx = {
+    R(x, y, w, h, col) {
+      if (w <= 0 || h <= 0) return;
+      c.fillStyle = col;
+      c.fillRect(flip ? FAX - x - w : FAX + x, FAY + y, w, h);
+    },
+    P(x, y, col) {
+      c.fillStyle = col;
+      c.fillRect(flip ? FAX - x - 1 : FAX + x, FAY + y, 1, 1);
+    },
+  };
+  const frame = (who: FunPerson): HdFrame => ({
+    role: who.role,
+    outfit: who.outfit,
+    pal: who.pal,
+    dir: 'left',
+    mode: 'idle',
+    frame: 0,
+    blink: false,
+    adult: o.adult,
+  });
+  const HIM = frame(o.him);
+  const HER = frame(o.her);
+  const k = o.frame % 4;
+  const rock = [0, -1, -2, -1][k];
+  const shoulders = (who: HdFrame, x: number, y: number, w: number, h: number) => {
+    const P = who.pal;
+    g.R(x, y, w, h, P.top);
+    g.R(x, y, w, 1, P.topH);
+    g.R(x + w - 3, y + 1, 3, h - 1, P.topD);
+    if (P.pattern) for (let i = 2; i < w - 2; i += 4) g.P(x + i, y + 3, P.pattern);
+  };
+  // A face either way: grown up or the original style.
+  const front = (who: HdFrame, hx: number, ht: number, f: Face) =>
+    o.adult ? headFrontAdult(shift(g, hx, 0), who, ht, f) : headFront(shift(g, hx, 0), who, ht + 2, f, false, false);
+  /** A profile looking toward +x (at the partner on the right). */
+  const sideRight = (who: HdFrame, hx: number, ht: number, closed: boolean) => {
+    const m: Ctx = { R: (x, y, w, h, col) => g.R(2 * hx - x - w, y, w, h, col), P: (x, y, col) => g.P(2 * hx - x - 1, y, col) };
+    if (o.adult) headSideAdult(m, who, hx, ht, closed, true);
+    else headSide(m, who, hx, ht + 2, closed, false, true, false);
+  };
+  const sideLeft = (who: HdFrame, hx: number, ht: number, closed: boolean) => {
+    if (o.adult) headSideAdult(g, who, hx, ht, closed, true);
+    else headSide(g, who, hx, ht + 2, closed, false, true, false);
+  };
+  const herFace: Face = { ...FACE, eyes: 'closed', mouth: 'smile', blush: true };
+
+  if (o.pos === 2) {
+    // She lies on her back, hair on the pillow; he leans over her, rocking.
+    const P = HER.pal;
+    g.R(-12, -22, 26, 10, P.hair);
+    g.R(-12, -12, 5, 12, P.hair);
+    g.R(9, -12, 5, 12, P.hair);
+    shoulders(HER, -9, 2, 20, 7);
+    front(HER, 1, -20, herFace);
+    const dy = rock;
+    shoulders(HIM, -2, -2 + dy, 26, 10);
+    sideLeft(HIM, 9, -25 + dy, true);
+    return;
+  }
+  if (o.pos === 3) {
+    // Sitting up against the headboard, side by side, her head on his shoulder; swaying.
+    const sx = [0, 1, 0, -1][k];
+    shoulders(HIM, -24 + sx, -12, 22, 20);
+    shoulders(HER, 2 + sx, -10, 18, 18);
+    // His arm round her shoulders.
+    g.R(-4 + sx, -9, 14, 3, HIM.pal.top);
+    g.R(8 + sx, -9, 3, 3, HIM.pal.skin);
+    front(HIM, -13 + sx, -34, { ...FACE, mouth: 'smile', blush: true });
+    front(HER, 10 + sx, -32, herFace);
+    return;
+  }
+  // 4: he sits up against the headboard; she sits on his lap facing him, rocking.
+  shoulders(HIM, -20, -10, 20, 20);
+  sideRight(HIM, -11, -31, true);
+  const dy = rock;
+  shoulders(HER, 1, -12 + dy, 17, 20);
+  sideLeft(HER, 10, -33 + dy, true);
 }
 
 /** An arm seen from the side: swings forward (toward -x) and back; bent when running. */
