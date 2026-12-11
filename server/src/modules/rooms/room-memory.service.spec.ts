@@ -48,6 +48,14 @@ describe('RoomMemoryService', () => {
     service.updatePosition(c2, 80, 1000, 'up', false, false, null);
     expect(service.distanceBetween(c1, c2)).toBe(Infinity);
 
+    // Either side of the Rose Garden gate (valley | Snowline Pass): one open world, in reach.
+    const edge = MAP_BY_ID.valley.w * 16;
+    service.updatePosition(c1, edge - 10, 30.5 * 16, 'right', false, false, null);
+    service.updatePosition(c2, edge + 10, 30.5 * 16, 'left', false, false, null);
+    expect(c1.mapId).toBe('valley');
+    expect(c2.mapId).toBe('snowline_pass');
+    expect(service.distanceBetween(c1, c2)).toBeCloseTo(20);
+
     // On the beach (an auto-placed map).
     const beach = MAP_BY_ID.moonshell_beach;
     service.updatePosition(c1, (beach.origin.x + 5) * 16, (beach.origin.y + 5) * 16, 'up', false, false, null);
@@ -56,7 +64,9 @@ describe('RoomMemoryService', () => {
     const newlyVisited = service.updatePosition(c2, 640, 88, 'up', true, false, null);
     expect(newlyVisited).toBe('hill');
     expect(zoneIdAt(640, 508)).toBe('square');
-    expect(mapIdAt(WORLD_MAX_X - 1, 500)).toBe('valley');
+    expect(mapIdAt(MAP_BY_ID.valley.w * 16 - 1, 500)).toBe('valley');
+    // Right of the valley, the open world goes on into Himachal.
+    expect(mapIdAt(WORLD_MAX_X - 1, 500)).toBe('solang');
 
     service.clearReconnectToken(c1);
     expect(service.findClientByToken(token1)).toBeUndefined();

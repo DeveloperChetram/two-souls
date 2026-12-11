@@ -1,5 +1,6 @@
 import type { QuiltTheme } from '@shared/content';
 import { cafeItem, drawCafeItem, isCafeItem } from '../features/cafe';
+import { FUN_FRAMES_PER_S } from '../char-hd';
 import { drawChar, paletteFor, type Player } from '../player';
 import type { CoupleSpot } from '../world';
 
@@ -20,32 +21,42 @@ const QUILTS: Record<QuiltTheme, { main: string; light: string; dark: string; pa
 export const QUILT_SORT_DY = 34;
 
 /**
- * The patchwork quilt of a bed (spot = pillow line). `under` are the players in it:
- * their bodies make soft bumps, and a cuddle drapes an arm across.
+ * The patchwork quilt of a bed (spot = pillow line), sized to the bed's footprint.
+ * `under` are the players in it: their bodies make soft bumps, a cuddle drapes an arm
+ * across, and having fun ('bedfun') rocks the quilt up and down over both of them.
  */
 export function drawBedQuilt(
   c: CanvasRenderingContext2D,
   spot: CoupleSpot,
   theme: QuiltTheme,
   under: readonly Player[],
+  tn: number,
 ): void {
   const q = QUILTS[theme];
-  const x0 = Math.round(spot.x) - 19;
+  const foot = spot.foot;
+  const W = foot ? foot.w - 6 : 38;
+  const x0 = foot ? Math.round(foot.x) + 3 : Math.round(spot.x) - 19;
   const y0 = Math.round(spot.y) + 3;
-  const W = 38;
-  const H = 26;
+  const H = foot ? Math.round(foot.y + foot.h) - y0 - 4 : 26;
   const F = (col: string, x: number, y: number, w: number, h: number) => {
     c.fillStyle = col;
     c.fillRect(x, y, w, h);
   };
+  const cols = Math.floor((W - 2) / 7);
+  const rows = Math.floor((H - 6) / 6);
+  const patches = (yTop: number, xFrom: number, xTo: number) => {
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        const px = x0 + 2 + gx * 7;
+        if (px < xFrom || px + 6 > xTo) continue;
+        if ((gx + gy) % 2) F(q.light, px, yTop + gy * 6, 6, 5);
+        else if ((gx * 3 + gy) % 4 === 0) F(q.patch, px, yTop + gy * 6, 6, 5);
+      }
+    }
+  };
   F(q.dark, x0, y0 + 2, W, H - 2);
   F(q.main, x0, y0 + 2, W, H - 4);
-  for (let gy = 0; gy < 3; gy++) {
-    for (let gx = 0; gx < 5; gx++) {
-      if ((gx + gy) % 2) F(q.light, x0 + 2 + gx * 7, y0 + 6 + gy * 6, 6, 5);
-      else if ((gx * 3 + gy) % 4 === 0) F(q.patch, x0 + 2 + gx * 7, y0 + 6 + gy * 6, 6, 5);
-    }
-  }
+  patches(y0 + 6, x0, x0 + W);
   // stitching and the folded-down sheet
   c.fillStyle = 'rgba(255,255,255,.35)';
   for (let x = x0 + 2; x < x0 + W - 2; x += 3) c.fillRect(x, y0 + 5, 1, 1);
@@ -55,12 +66,42 @@ export function drawBedQuilt(
   for (const p of under) {
     const bx = Math.round(p.x);
     c.fillStyle = 'rgba(255,255,255,.18)';
-    c.fillRect(bx - 4, y0 + 5, 2, 18);
+    c.fillRect(bx - 4, y0 + 5, 2, H - 8);
     c.fillStyle = 'rgba(0,0,0,.08)';
-    c.fillRect(bx + 4, y0 + 5, 1, 18);
+    c.fillRect(bx + 4, y0 + 5, 1, H - 8);
   }
-  if (under.length === 2 && under.every((p) => p.pose === 'bedcuddle')) {
-    const [a, b] = under[0].x <= under[1].x ? under : [under[1], under[0]];
+  if (under.length !== 2) return;
+  const [a, b] = under[0].x <= under[1].x ? under : [under[1], under[0]];
+  if (under.every((p) => p.pose === 'bedfun')) {
+    // Rocking together under the quilt: it bulges over both bodies, rising and falling
+    // in time with their heads (char-hd.ts, same frames).
+    const k = Math.floor(((tn - under[0].poseStart) / 1000) * FUN_FRAMES_PER_S) % 4;
+    const lift = [0, 2, 3, 2][(k + 4) % 4];
+    const hx0 = Math.max(x0, Math.round(a.x) - 8);
+    const hx1 = Math.min(x0 + W, Math.round(b.x) + 8);
+    const top = y0 + 4 - lift;
+    const hh = Math.round(H * 0.55) + lift;
+    F(q.dark, hx0, top + 1, hx1 - hx0, hh);
+    F(q.main, hx0 + 1, top, hx1 - hx0 - 2, hh - 1);
+    patches(top + 2, hx0 + 1, hx1 - 1);
+    F(q.light, hx0 + 2, top, hx1 - hx0 - 4, 1);
+    // The sheet's fold rides up with it.
+    F('#fbf6ee', hx0 + 1, top - 3, hx1 - hx0 - 2, 3);
+    F('#e8ddd0', hx0 + 1, top, hx1 - hx0 - 2, 1);
+    // A soft shadow where the bulge meets the rest of the quilt.
+    c.fillStyle = 'rgba(0,0,0,.12)';
+    c.fillRect(hx0 + 1, top + hh, hx1 - hx0 - 2, 1);
+    if (lift === 3) {
+      // Little wiggle marks at the sides on each rise.
+      c.fillStyle = 'rgba(255,255,255,.85)';
+      c.fillRect(hx0 - 3, top + 2, 1, 2);
+      c.fillRect(hx0 - 5, top + 5, 1, 2);
+      c.fillRect(hx1 + 2, top + 2, 1, 2);
+      c.fillRect(hx1 + 4, top + 5, 1, 2);
+    }
+    return;
+  }
+  if (under.every((p) => p.pose === 'bedcuddle')) {
     const P = paletteFor(a.role, a.wearing());
     F(P.top, Math.round(a.x) - 1, y0 + 4, Math.round(b.x - a.x) + 1, 3);
     F(P.skin, Math.round(b.x) - 1, y0 + 4, 3, 3);
@@ -91,8 +132,8 @@ export function drawSharedBlanket(c: CanvasRenderingContext2D, a: Player, b: Pla
   c.fillStyle = '#f4ece2';
   for (let x = x0 + 1; x < x1 - 1; x += 2) c.fillRect(x, y - 1, 1, 2);
   // hands holding it closed
-  F(paletteFor(l.role).skin, Math.round(l.x) + 3, y - 9, 2, 2);
-  F(paletteFor(r.role).skin, Math.round(r.x) - 5, y - 9, 2, 2);
+  F(paletteFor(l.role).skin, Math.round(l.x) + 3, y - 9.5, 2, 1.5);
+  F(paletteFor(r.role).skin, Math.round(r.x) - 5, y - 9.5, 2, 1.5);
 }
 
 /** Each player's order on the café table, on their side (chai when they ordered nothing). */
@@ -109,6 +150,13 @@ export function drawHeld(c: CanvasRenderingContext2D, p: Player, tn: number): vo
   if (!p.held || p.dir === 'up' || (p.pose && p.pose !== 'throw' && p.pose !== 'wave')) return;
   const dx = p.dir === 'left' ? -8 : p.dir === 'right' ? 8 : 7;
   drawCafeItem(c, p.held, p.x + dx, p.y - 7 - p.z, tn);
+}
+
+/** A shoe sole: the shoe colour, darker. */
+function shade(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  const d = (v: number) => Math.round(v * 0.7);
+  return `rgb(${d((n >> 16) & 255)},${d((n >> 8) & 255)},${d(n & 255)})`;
 }
 
 /**
@@ -146,39 +194,71 @@ export function drawCarry(
       drawChar(c, bx, y - 8 + bob, rider.role, riderState);
       drawChar(c, carrier.x, carrier.y, carrier.role, { ...cs, pose: 'carry' });
       if (!side) {
-        // hands on the shoulders
-        F(RP.skin, x - 6, y - 15 + bob, 2, 2);
-        F(RP.skin, x + 4, y - 15 + bob, 2, 2);
+        // Hands on the carrier's shoulders.
+        F(RP.skin, x - 7, y - 14 + bob, 1.5, 1.5);
+        F(RP.skin, x + 5.5, y - 14 + bob, 1.5, 1.5);
+        F(RP.skinD, x - 7, y - 13 + bob, 1.5, 0.5);
+        F(RP.skinD, x + 5.5, y - 13 + bob, 1.5, 0.5);
       }
     }
-    // legs wrapped round the carrier
+    // Legs wrapped round the carrier (half-pixel detail, like the characters).
+    const legD = rider.role === 'female' ? RP.legD : RP.botD;
     if (side) {
       const fwd = dir === 'left' ? -1 : 1;
-      F(leg, x + fwd * 2 - 1, y - 10 + bob, 4, 2);
-      F(leg, x + fwd * 4, y - 9 + bob, 2, 4);
-      F(RP.shoe, x + fwd * 4, y - 5 + bob, 2, 1);
+      const kx = x + fwd * 3.5;
+      F(leg, Math.min(x, kx) - 0.5, y - 10.5 + bob, Math.abs(kx - x) + 1, 2);
+      F(legD, Math.min(x, kx) - 0.5, y - 9 + bob, Math.abs(kx - x) + 1, 0.5);
+      F(leg, kx - 1, y - 9.5 + bob, 2, 4);
+      F(legD, kx + (fwd > 0 ? 0.5 : -1), y - 9.5 + bob, 0.5, 4);
+      F(RP.shoe, kx - 1.5, y - 5.5 + bob, 3, 1.5);
     } else {
-      F(leg, x - 9, y - 11 + bob, 3, 5);
-      F(leg, x + 6, y - 11 + bob, 3, 5);
-      F(RP.shoe, x - 9, y - 6 + bob, 3, 2);
-      F(RP.shoe, x + 6, y - 6 + bob, 3, 2);
+      for (const lx of [x - 9, x + 6.5]) {
+        F(leg, lx, y - 11.5 + bob, 2.5, 5);
+        F(legD, lx + 2, y - 11 + bob, 0.5, 4.5);
+        F(RP.shoe, lx - 0.5, y - 6.5 + bob, 3.5, 2);
+        F(shade(RP.shoe), lx - 0.5, y - 5 + bob, 3.5, 0.5);
+      }
     }
     return;
   }
-  // In arms: the rider is drawn turned on their side, across the carrier's arms.
-  const headLeft = dir === 'right';
-  const drawRider = () => {
-    c.save();
-    c.translate(headLeft ? x + 11 : x - 11, y - 13);
-    c.rotate(headLeft ? -Math.PI / 2 : Math.PI / 2);
-    drawChar(c, 0, 0, rider.role, { ...rs, pose: 'cradled', dir: 'down', moving: false, shadow: false, z: 0 });
-    c.restore();
-  };
+  // In arms, the bridal carry: the rider lies across the carrier's arms (back over one,
+  // knees over the other), drawn from the carrier's feet (char-hd.ts paintCarried).
+  const view = side ? 'side' : back ? 'back' : 'front';
+  // Legs toward the carrier's right hand seen from the front; the same side from behind
+  // is the other side of the screen; from the side, forward.
+  const legsTo: 'left' | 'right' = side ? (dir === 'right' ? 'right' : 'left') : back ? 'right' : 'left';
+  const fwd = legsTo === 'left' ? -1 : 1;
+  const bob = cs.moving && Math.floor(cs.t * 7.5) % 2 ? -0.5 : 0;
+  const CP = paletteFor(carrier.role, carrier.wearing());
+  const drawRider = () =>
+    drawChar(c, x, y + bob, rider.role, {
+      ...rs,
+      pose: 'cradled',
+      dir: legsTo,
+      carryView: view,
+      face: null,
+      moving: false,
+      shadow: false,
+      z: 0,
+    });
+  const drawCarrier = () => drawChar(c, carrier.x, carrier.y, carrier.role, { ...cs, pose: 'liftcarry' });
   if (back) {
+    // From behind the carrier is in front: the rider's head and legs show either side.
     drawRider();
-    drawChar(c, carrier.x, carrier.y, carrier.role, { ...cs, pose: 'liftcarry' });
+    drawCarrier();
+    return;
+  }
+  drawCarrier();
+  drawRider();
+  // The carrier's hands holding them: under the knees and under the back.
+  const hand = (hx: number, hy: number) => {
+    F(CP.skin, hx - 0.75, hy + bob, 1.5, 1.5);
+    F(CP.skinD, hx - 0.75, hy + 1 + bob, 1.5, 0.5);
+  };
+  if (side) {
+    hand(x + fwd * 7, y - 5.5);
   } else {
-    drawChar(c, carrier.x, carrier.y, carrier.role, { ...cs, pose: 'liftcarry' });
-    drawRider();
+    hand(x + fwd * 8, y - 7);
+    hand(x - fwd * 4.5, y - 6.5);
   }
 }

@@ -571,6 +571,18 @@ export class GameGateway
     if (client) this.coupleActions.respond(client, payload?.data ?? {});
   }
 
+  @SubscribeMessage(WS_EVENTS.COUPLE_EFFORT)
+  handleCoupleEffort(@ConnectedSocket() socket: WebSocket, @MessageBody() payload: WsPayload): void {
+    const client = this.consumeQuota(socket);
+    if (client) this.coupleActions.effort(client, payload?.data ?? {});
+  }
+
+  @SubscribeMessage(WS_EVENTS.COUPLE_PREFS)
+  handleCouplePrefs(@ConnectedSocket() socket: WebSocket, @MessageBody() payload: WsPayload): void {
+    const client = this.consumeQuota(socket);
+    if (client) this.coupleActions.prefs(client, payload?.data ?? {});
+  }
+
   @SubscribeMessage(WS_EVENTS.COUPLE_CANCEL)
   handleCoupleCancel(@ConnectedSocket() socket: WebSocket): void {
     const client = this.consumeQuota(socket);

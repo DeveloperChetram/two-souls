@@ -411,7 +411,7 @@ details.server summary {
 .tl,
 .tr,
 .bl,
-#toolbar,
+#wheelBtn,
 #mBtns,
 #joyZone,
 #netBanner {
@@ -1163,55 +1163,6 @@ body.touch .evChip .evUntil {
   margin: 0 6px;
 }
 
-#toolbar {
-  position: absolute;
-  right: 10px;
-  bottom: calc(10px + env(safe-area-inset-bottom));
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 3px 5px;
-}
-
-#toolbar button {
-  width: 33px;
-  height: 33px;
-  border: none;
-  background: transparent;
-  border-radius: 8px;
-  font-size: 18px;
-  transition: transform 0.1s, background 0.15s;
-  padding: 0;
-}
-
-#toolbar button:hover {
-  background: rgba(255, 122, 162, 0.18);
-  transform: translateY(-2px) scale(1.1);
-}
-
-#toolbar button.on {
-  background: rgba(255, 122, 162, 0.35);
-}
-
-#toolbar {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-width: 420px;
-}
-
-/* Starts the second toolbar row (couple actions). */
-#toolbar .tb-break {
-  flex-basis: 100%;
-  height: 0;
-}
-
-#toolbar .sep {
-  width: 2px;
-  height: 22px;
-  background: rgba(74, 44, 74, 0.25);
-  margin: 0 3px;
-}
-
 @media (max-width: 1000px) {
   .bc {
     display: none;
@@ -1384,34 +1335,12 @@ body.touch #chat {
   top: 52px;
 }
 
-body.touch #toolbar {
-  display: none;
-}
-
-body.touch #toolbar.open {
-  display: grid;
-  grid-template-columns: repeat(4, 40px);
-  bottom: calc(160px + env(safe-area-inset-bottom));
-  right: 12px;
-}
-
-body.touch #toolbar.open .sep,
-body.touch #toolbar.open .tb-break {
-  display: none;
-}
-
 body.touch #coupleAsk {
   bottom: calc(150px + env(safe-area-inset-bottom));
 }
 
 body.touch #coupleStatus {
   bottom: calc(120px + env(safe-area-inset-bottom));
-}
-
-body.touch #toolbar.open button {
-  width: 40px;
-  height: 40px;
-  font-size: 21px;
 }
 
 #joyZone {
@@ -1611,8 +1540,9 @@ body.touch #toolbar.open button {
 /* ---------- couple actions ---------- */
 #coupleAsk {
   position: absolute;
+  z-index: 6;
   left: 50%;
-  bottom: calc(96px + env(safe-area-inset-bottom));
+  bottom: calc(170px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   width: min(360px, 88vw);
   padding: 10px 14px 0;
@@ -1683,8 +1613,9 @@ body.touch #toolbar.open button {
 
 #coupleStatus {
   position: absolute;
+  z-index: 5;
   left: 50%;
-  bottom: calc(52px + env(safe-area-inset-bottom));
+  bottom: calc(96px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -1714,6 +1645,70 @@ body.touch #toolbar.open button {
 
 #coupleStatus button:hover {
   background: rgba(255, 122, 162, 0.35);
+}
+
+/* Insisting: the effort bar, on both screens. Full (the green end), it happens. */
+#insistCard .btn,
+#coupleAsk .btn.push {
+  width: auto;
+  height: auto;
+  padding: 6px 18px;
+  font-size: 13px;
+  font-weight: 800;
+  border-radius: 999px;
+  touch-action: manipulation;
+  user-select: none;
+  white-space: nowrap;
+}
+
+#insistCard .btn.insist {
+  background: var(--rose);
+  color: #fff;
+}
+
+#insistCard .btn:active,
+#coupleAsk .btn.push:active {
+  transform: scale(0.94);
+}
+
+.effort {
+  width: min(240px, 70vw);
+  margin: 0 auto 8px;
+  white-space: normal;
+}
+
+.effort-label {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.75;
+  margin-bottom: 3px;
+  text-align: center;
+}
+
+.effort-track {
+  position: relative;
+  height: 10px;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  background: rgba(74, 44, 74, 0.1);
+  overflow: hidden;
+}
+
+.effort-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, #ffb3c8, var(--rose));
+  border-radius: 999px;
+  transition: width 0.15s ease-out;
+}
+
+/* The goal: the last stretch of the bar is green. */
+.effort-goal {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 12%;
+  background: rgba(88, 196, 120, 0.55);
+  border-left: 2px solid #3d9a5a;
 }
 
 /* Soft fade-to-black for tender moments; stays under the rest of the HUD. */
@@ -1866,10 +1861,16 @@ body.touch #toolbar.open button {
 }
 
 /* Couple actions at a spot (bed, fire, table, bench) */
+/*
+ * Bottom-centre panels (a spot's buttons, our request, the partner's request) sit above
+ * the emote toolbar's two rows (bottom right, up to 420px wide), so on narrower windows
+ * nothing is hidden under it; and above it in stacking, so they are always clickable.
+ */
 #placeBar {
   position: absolute;
+  z-index: 5;
   left: 50%;
-  bottom: calc(52px + env(safe-area-inset-bottom));
+  bottom: calc(96px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   padding: 6px 8px 8px;
   border-radius: 12px;
@@ -1990,4 +1991,351 @@ body.touch #placeBar {
   #cafeMenu .cafe-items {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---------- action wheel (components/ActionWheel.tsx) ---------- */
+#wheelBtn {
+  position: absolute;
+  right: 10px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px 7px 10px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+#wheelBtn:hover,
+#wheelBtn.on {
+  background: #ffeef4;
+}
+
+#wheelBtn .ic {
+  color: var(--rose);
+}
+
+#wheelBtn kbd,
+#coupleStatus .stop-key {
+  font-family: inherit;
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+  opacity: 0.7;
+}
+
+body.touch #wheelBtn {
+  display: none;
+}
+
+.ic {
+  display: inline-block;
+  vertical-align: -3px;
+  flex: none;
+}
+
+#coupleStatus .st-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#placeBar .pa-icon,
+#coupleAsk .ask-icon {
+  display: inline-flex;
+  color: var(--rose);
+}
+
+#mEmote .ic {
+  color: var(--rose);
+}
+
+.wheel-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 50% 50%, rgba(24, 14, 30, 0.2), rgba(24, 14, 30, 0.58));
+  /* The HUD layer lets clicks through to the game; the wheel takes them. */
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  animation: wheelIn 0.14s ease-out;
+  cursor: default;
+}
+
+@keyframes wheelIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.wheel {
+  position: relative;
+  flex: none;
+  transform-origin: 50% 50%;
+}
+
+.wheel-svg {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+  animation: wheelPop 0.16s ease-out;
+}
+
+@keyframes wheelPop {
+  from {
+    transform: scale(0.86);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+.wheel-svg .seg path {
+  /* The game's plum (not black), so the white icons stand out clearly. */
+  fill: rgba(96, 58, 100, 0.96);
+  stroke: rgba(255, 236, 244, 0.45);
+  stroke-width: 1.5;
+  transition: fill 0.1s;
+}
+
+.wheel-svg .seg .ic {
+  color: #fff;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+.wheel-svg .seg.on path {
+  stroke: #ff9bbb;
+  stroke-width: 2.5;
+}
+
+.wheel-svg .seg.hot path {
+  fill: rgba(255, 122, 162, 0.94);
+  stroke: #fff;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 8px rgba(255, 122, 162, 0.75));
+}
+
+.wheel-svg .seg.hot .ic {
+  color: #fff;
+}
+
+.wheel-svg .lbl {
+  fill: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.35);
+  stroke-width: 2px;
+}
+
+.wheel-svg .lbl.sm {
+  font-size: 9.5px;
+}
+
+.wheel-svg .seg.hot .lbl {
+  fill: #fff;
+  opacity: 1;
+}
+
+.wheel-centre {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 108px;
+  height: 108px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: rgba(74, 44, 74, 0.97);
+  border: 2px solid rgba(255, 236, 244, 0.5);
+  color: #fff;
+  text-align: center;
+  padding: 10px;
+  box-shadow: 0 0 0 4px rgba(30, 20, 36, 0.35);
+}
+
+.wheel-centre.open {
+  border-color: #ff9bbb;
+}
+
+.wheel-centre .wc-title {
+  font-weight: 800;
+  font-size: 13px;
+  line-height: 1.15;
+}
+
+.wheel-centre .wc-sub {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.7;
+  line-height: 1.2;
+}
+
+.wheel-centre .wc-more {
+  margin-top: 3px;
+  color: #ff9bbb;
+}
+
+.wheel-help {
+  position: absolute;
+  left: 50%;
+  /* In the open quarter at the bottom, clear of both rings' ends. */
+  top: calc(50% + 150px);
+  transform: translateX(-50%);
+  width: 200px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  opacity: 0.85;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+/* ---------- couple selfie polaroid ---------- */
+#selfieCard {
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  top: calc(64px + env(safe-area-inset-top));
+  width: min(250px, 68vw);
+  transform: translateX(-50%) rotate(-2.5deg);
+  pointer-events: auto;
+  animation: selfieIn 0.45s cubic-bezier(0.2, 1.4, 0.4, 1);
+  filter: drop-shadow(0 8px 18px rgba(43, 25, 50, 0.45));
+}
+
+#selfieCard img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 3px;
+  image-rendering: auto;
+}
+
+#selfieCard .sc-btns {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  transform: rotate(2.5deg);
+}
+
+#selfieCard .sc-btns .btn {
+  padding: 5px 14px;
+  font-size: 12.5px;
+}
+
+#selfieCard .sc-saved {
+  align-self: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes selfieIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-24px) rotate(-8deg) scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) rotate(-2.5deg);
+  }
+}
+
+/* Our request waiting for an answer, with the insist bar (Tab insists, X takes it back). */
+#insistCard {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(300px, 88vw);
+  padding: 10px 14px 12px;
+  border-radius: 14px;
+  pointer-events: auto;
+  animation: askIn 0.2s ease-out;
+}
+
+body.touch #insistCard {
+  bottom: calc(120px + env(safe-area-inset-bottom));
+}
+
+#insistCard .ic-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+#insistCard .ic-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #ffeef4;
+  color: var(--rose);
+  flex: none;
+}
+
+#insistCard .ic-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+#insistCard .ic-text b {
+  font-size: 14px;
+}
+
+#insistCard .ic-text small {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+#insistCard .effort {
+  width: 100%;
+  margin-bottom: 9px;
+}
+
+#insistCard .ic-btns {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+#insistCard .btn kbd,
+#coupleAsk .btn kbd {
+  font-family: inherit;
+  font-size: 10px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+  opacity: 0.8;
+}
+
+/* Room codes read in capitals (they are stored in lower case). */
+#roomInput.room-code {
+  letter-spacing: 0.12em;
+  font-weight: 800;
 }

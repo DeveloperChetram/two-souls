@@ -16,7 +16,9 @@ import {
   isPose,
   isQuiltTheme,
   LYING_POSES,
+  mapAt,
   mapIdAt,
+  neighboursOf,
   type QuiltTheme,
   WALKING_POSES,
   placeAt,
@@ -28,11 +30,13 @@ import { type Direction, type PlayerRole, type Pose, WS_EVENTS } from '@shared/e
 import { type NetStatus, SocketClient } from '../multiplayer/socket';
 import { createOrEnsureRoom, updatePlayerPreferences } from '../services/api';
 import { initAmbient, updateAmbient } from './ambient';
-import { cam, resizeView, sky, updateCamera } from './camera';
+import { cam, resizeView, sky, updateCamera, VIEW } from './camera';
+import { composeSelfie, type SelfiePerson } from './features/selfie';
 import {
   CONFIG,
   HEART_COLS,
   PETAL_COLS,
+  ROOM_RE,
   } from './config';
 import { addFx, burst, EMO, floatEmoji, FX, projectile, updateFx } from './effects';
 import type { GameContext } from './core/context';
@@ -47,7 +51,7 @@ import { registerProceduralSprites } from './assets/procedural';
 import { setMinimapBase, walkPortalAt } from './maps/runtime';
 import { CoupleController, type CoupleHost, type CoupleSnapshot, placeCouple } from './features/couple';
 import { cafeItem, isCafeItem } from './features/cafe';
-import { SOLO_SEAT_POSE, seatsFor, spotNear, SPOT_NAMES } from './features/couple-spots';
+import { restingAtSpot, SOLO_SEAT_POSE, seatsFor, spotNear, SPOT_NAMES } from './features/couple-spots';
 import { type SnowFightSnapshot, SnowPlay } from './features/snow-play';
 import { physicsZ, Player } from './player';
 import { drawMinimap, type RenderContextState, renderWorld } from './renderer';
@@ -58,10 +62,11 @@ import {
   explorerSpaces,
 } from './features/map-explorer';
 import { type WorldEventChip, WorldEventsController } from './features/world-events';
-import { updateEventFx } from './systems/event-fx';
+import { setSnowArea, updateEventFx } from './systems/event-fx';
 import { trackSnowTrail } from './systems/snow-trail';
 import { Sound } from './sound';
-import { buildGround, buildMinimap, buildSprites } from './sprites';
+import { buildMinimap, buildSprites } from './sprites';
+import { prepareGround } from './ground';
 import { clamp, cleanText, isNum, lerp, mk, now, otherRole, rand } from './utils';
 import {
   ALL_PLACES,
@@ -73,6 +78,7 @@ import {
   type Interactable,
   type Portal,
   MW,
+  rectDist,
   type SpritesBank,
   TS,
   WH,
@@ -121,12 +127,15 @@ export interface GameSnapshot {
   soundEnabled: boolean;
   musicOn: boolean;
   runToggle: boolean;
-  toolbarOpen: boolean;
+  /** The action wheel (Q / Tab, or the actions button) is open. */
+  wheelOpen: boolean;
+  /** The last couple selfie (a polaroid image), until dismissed. */
+  selfie: { url: string; key: number; saved: boolean } | null;
   fadeOn: boolean;
   flashKey: number;
   isTouch: boolean;
   couple: CoupleSnapshot;
-  /** Couple actions for the toolbar here (spot-bound ones show in `place` instead). */
+  /** Couple actions for the action wheel here (spot-bound ones show in `place` instead). */
   coupleBar: Array<{ id: string; icon: string; name: string; consent: boolean }>;
   /** Couple actions offered at the spot the player stands at (a bed, a fire, a table). */
   place: { title: string; actions: Array<{ id: string; icon: string; name: string }> } | null;
@@ -160,13 +169,17 @@ const RELAYED = new Set<string>([
   WS_EVENTS.GAME_STATE,
 ]);
 
+/** True over a map where it always snows. */
+const snowyAt = (x: number, y: number): boolean => mapAt(x, y)?.weather === 'snow';
+
+/** Set while the player is in a room: a reload joins it again at once (autoJoin). */
+const AUTO_KEY = 'ts_auto';
 
 export class GameEngine {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private minimapCanvas: HTMLCanvasElement | null = null;
   private spr!: SpritesBank;
-  private ground!: HTMLCanvasElement;
   private miniBase!: HTMLCanvasElement;
   private booted = false;
   /** Resolves once sprite sheets are loaded and the world is generated. */
@@ -196,7 +209,14 @@ export class GameEngine {
   mapOpen = false;
   /** Where "Show the way" on the map explorer points, until the player gets there. */
   private navTarget: { x: number; y: number; name: string } | null = null;
-  toolbarOpen = false;
+  wheelOpen = false;
+  /** Joining again by itself after a reload (autoJoin): skip the "entering your world" intro. */
+  private quickJoin = false;
+  /** The last couple selfie, shown as a polaroid on both screens (features/selfie.ts). */
+  selfie: { url: string; key: number; saved: boolean } | null = null;
+  private selfieSeq = 0;
+  /** Last time the local player's position was saved (see savePosition). */
+  private lastPosSave = 0;
   fadeOn = false;
   flashKey = 0;
   freezeUntil = 0;
@@ -267,16 +287,12 @@ export class GameEngine {
       p.tween = null;
       p.x = x;
       p.y = y;
+      // The partner sees us there at once, not sliding across the bed.
+      p.tpPending = true;
     },
     unstick: (p, nx, ny) => this.unstick(p, nx, ny),
     bumpStat: (stat) => this.bumpStat(stat),
-    flash: (save) => {
-      if (save) this.takePhoto('A selfie together');
-      else {
-        this.flashKey++;
-        this.emit();
-      }
-    },
+    flash: (save) => this.takeSelfie(save),
   };
   private readonly couple = new CoupleController(this.coupleHost);
   private readonly snow = new SnowPlay({
@@ -308,7 +324,8 @@ export class GameEngine {
       onMessage: (msg) => this.onNetMessage(msg),
       onConnectFailed: (msg) => this.onConnectFailed(msg),
       onReconnecting: (attempt) => this.onReconnecting(attempt),
-      onConnectionLost: (msg) => this.leaveToMenu(msg),
+      // Lost the server: keep auto-join, so a reload tries the room again.
+      onConnectionLost: (msg) => this.leaveToMenu(msg, false),
     });
   }
 
@@ -321,7 +338,7 @@ export class GameEngine {
     // Image sheets first: map layouts use them when the world is built.
     this.worldReady = loadSpriteSheets().then(() => {
       genWorld(this.spr);
-      this.ground = buildGround();
+      prepareGround();
       this.miniBase = buildMinimap();
       setMinimapBase('valley', this.miniBase);
       this.worldBuilt = true;
@@ -339,6 +356,11 @@ export class GameEngine {
     );
     window.addEventListener('pointerdown', () => Sound.init(), { once: true });
     window.addEventListener('beforeunload', () => this.net.stop());
+    // Keep where we are for the next visit (a reload, a closed tab).
+    window.addEventListener('pagehide', () => this.savePosition());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.savePosition();
+    });
 
     this.lastT = now();
     const loop = (tn: number) => {
@@ -413,7 +435,6 @@ export class GameEngine {
       skyNow: this.skyNow,
       isTouch: this.isTouch,
       emo: EMO,
-      ground: this.ground,
       spr: this.spr,
       eventFx: this.eventFx(),
       nav: this.navTarget,
@@ -427,7 +448,16 @@ export class GameEngine {
   private eventFx(): WorldFxId[] {
     if (!this.me || this.phase !== 'play') return [];
     const fx = this.worldEvents.fxOn(this.me.mapId);
-    if (MAP_BY_ID[this.me.mapId].weather === 'snow' && !fx.includes('snow')) fx.push('snow');
+    // Snowy weather: on a snowy map or next to one (it falls only over the snowy maps).
+    if (!fx.includes('snow')) {
+      const here = this.me.mapId;
+      if ([MAP_BY_ID[here], ...neighboursOf(here)].some((m) => m.weather === 'snow')) {
+        fx.push('snow');
+        setSnowArea(snowyAt);
+      }
+    } else {
+      setSnowArea(null);
+    }
     return fx;
   }
 
@@ -564,7 +594,8 @@ export class GameEngine {
       soundEnabled: Sound.enabled,
       musicOn: Sound.musicOn,
       runToggle: this.runToggle,
-      toolbarOpen: this.toolbarOpen,
+      wheelOpen: this.wheelOpen,
+      selfie: this.selfie,
       fadeOn: this.fadeOn,
       flashKey: this.flashKey,
       isTouch: this.isTouch,
@@ -615,7 +646,7 @@ export class GameEngine {
     this.chat.open = false;
     this.mapOpen = false;
     this.navTarget = null;
-    this.toolbarOpen = false;
+    this.wheelOpen = false;
     this.chat.partnerTyping = false;
     this.stats = { picked: 0, together: 0, given: 0, received: 0, wishes: 0, hearts: 0 };
     this.coupleStats = {};
@@ -694,6 +725,37 @@ export class GameEngine {
     this.net.start(url, room, name, role);
   }
 
+  /**
+   * After a reload: if we were in a room (and did not leave it), join it again at once
+   * with the saved name and role, without the welcome screen's Connect button. A link to
+   * a different room shows the welcome screen instead.
+   */
+  autoJoin(): boolean {
+    if (this.phase !== 'menu') return false;
+    let name = '';
+    let role = '';
+    let room = '';
+    let ws = '';
+    try {
+      if (localStorage.getItem(AUTO_KEY) !== '1') return false;
+      name = localStorage.getItem('ts_name') || '';
+      role = localStorage.getItem('ts_role') || '';
+      room = localStorage.getItem('ts_room') || '';
+      ws = localStorage.getItem('ts_ws') || '';
+    } catch {
+      return false;
+    }
+    const qs = new URLSearchParams(window.location.search);
+    const linked = qs.get('room') || new URLSearchParams(window.location.hash.slice(1)).get('room');
+    if (linked && linked.toLowerCase() !== room) return false;
+    if (!name || (role !== 'male' && role !== 'female') || !ROOM_RE.test(room)) return false;
+    const served = /^https?:$/.test(window.location.protocol);
+    const url = qs.get('ws') || (served ? CONFIG.DEFAULT_WS_URL : ws) || CONFIG.DEFAULT_WS_URL;
+    this.quickJoin = true;
+    void this.connect(name, role, room, url);
+    return true;
+  }
+
   inviteLink(): string {
     if (typeof window === 'undefined' || !this.net.room) return '';
     const u = new URL(window.location.href);
@@ -704,7 +766,19 @@ export class GameEngine {
     return u.toString();
   }
 
-  leaveToMenu(msg = ''): void {
+  /**
+   * Back to the welcome screen. `forget`: the player chose to leave (or could not join),
+   * so a reload shows the welcome screen instead of coming straight back in.
+   */
+  leaveToMenu(msg = '', forget = true): void {
+    this.quickJoin = false;
+    if (forget) {
+      try {
+        localStorage.removeItem(AUTO_KEY);
+      } catch {
+        // storage unavailable
+      }
+    }
     if (this.successTimer) {
       clearTimeout(this.successTimer);
       this.successTimer = null;
@@ -716,7 +790,7 @@ export class GameEngine {
     this.netBanner = null;
     this.mapOpen = false;
     this.navTarget = null;
-    this.toolbarOpen = false;
+    this.wheelOpen = false;
     this.resetWorldState();
     this.phase = 'menu';
     cam.snap = true;
@@ -769,6 +843,7 @@ export class GameEngine {
       case WS_EVENTS.COUPLE_DECLINED:
       case WS_EVENTS.COUPLE_START:
       case WS_EVENTS.COUPLE_END:
+      case WS_EVENTS.COUPLE_EFFORT:
         // Sent by the server itself (to one or both players), not relayed.
         if (this.me) this.couple.handle(msg.type, d, msg.from);
         return;
@@ -814,6 +889,8 @@ export class GameEngine {
     if (typeof d.playerId === 'string') {
       this.playerId = d.playerId;
     }
+    // What we let the partner insist on (the server keeps it per connection).
+    this.couple.sendPrefs();
     const players = Array.isArray(d.players) ? d.players : [];
     const other = players.find(
       (p): p is { role: PlayerRole; name: string } =>
@@ -826,6 +903,14 @@ export class GameEngine {
       this.me.x = sp.x;
       this.me.y = sp.y;
       this.me.dir = 'down';
+      // Back where we were last time in this room (a reload, a closed tab), if we can be.
+      if (this.restorePosition(this.me)) cam.snap = true;
+      // In the room: a reload comes straight back in (see autoJoin).
+      try {
+        localStorage.setItem(AUTO_KEY, '1');
+      } catch {
+        // storage unavailable: the welcome screen shows on reload
+      }
       this.applyHydration(d.hydration as Record<string, unknown> | undefined);
 
       if (other) {
@@ -957,6 +1042,13 @@ export class GameEngine {
     if (this.phase === 'connecting') {
       this.net.clearReconnectToken();
       this.net.stop();
+      // Could not join: no coming straight back on the next reload.
+      this.quickJoin = false;
+      try {
+        localStorage.removeItem(AUTO_KEY);
+      } catch {
+        // storage unavailable
+      }
       this.phase = 'menu';
       this.welcomeMsg = text;
       this.welcomeMsgOk = false;
@@ -990,6 +1082,12 @@ export class GameEngine {
   private startSuccess(): void {
     this.phase = 'success';
     this.connectBusy = false;
+    if (this.quickJoin) {
+      // Rejoined by itself after a reload: straight into the world, no intro.
+      this.quickJoin = false;
+      this.enterPlay();
+      return;
+    }
     cam.snap = true;
     Sound.sfx('join');
     this.emit();
@@ -1143,6 +1241,7 @@ export class GameEngine {
     P.running = last.running;
     P.moving = (last.moving || moved) && (!P.pose || WALKING_POSES.has(P.pose));
     P.t += dt;
+    P.stride += Math.min(Math.hypot(P.x - ox, P.y - oy), 20);
     if (P.running && P.moving && Math.random() < dt * 8) {
       addFx({ type: 'p', kind: 'dust', x: P.x + rand(-3, 3), y: P.y, vx: 0, vy: -4, g: 0, life: 0.5 });
     }
@@ -1233,7 +1332,8 @@ export class GameEngine {
     if (!p) return;
     if (p.pose && tn > p.poseUntil) p.clearPose();
     const carry = this.couple.carry();
-    if (carry && carry.rider === p.role && this.partner && this.partnerHere()) {
+    // Carried: stay with the carrier wherever they go (through doors too).
+    if (carry && carry.rider === p.role && this.partner && this.partner.online && this.partner.hasPos) {
       this.rideAlong(p, this.partner, dt);
       return;
     }
@@ -1251,25 +1351,44 @@ export class GameEngine {
       ix /= mag;
       iy /= mag;
     }
-    let moving = mag > 0.2;
+    const input = mag > 0.2;
+    let moving = input;
+    const x0 = p.x;
+    const y0 = p.y;
     if (p.tween) {
       const k = clamp((tn - p.tween.t0) / p.tween.dur, 0, 1);
       p.x = lerp(p.tween.x0, p.tween.x1, k);
       p.y = lerp(p.tween.y0, p.tween.y1, k);
       if (k >= 1) p.tween = null;
       moving = false;
-    } else if (moving) {
-      this.couple.onLocalMove();
-      if (p.pose === 'sit') this.standUp();
-      else if (p.pose && !(carry && WALKING_POSES.has(p.pose))) p.clearPose();
-      // Got up from a bed or a cushion: step off the furniture first.
-      if (collides(p.x, p.y)) this.unstick(p);
-      // Carrying someone is a little slower.
-      const sp = (run ? CONFIG.RUN : CONFIG.WALK) * dt * (carry ? 0.78 : 1);
-      this.moveAxis(p, ix * sp, 0);
-      this.moveAxis(p, 0, iy * sp);
-      p.dir =
-        Math.abs(ix) > Math.abs(iy) ? (ix < 0 ? 'left' : 'right') : iy < 0 ? 'up' : 'down';
+      p.vx = p.vy = 0;
+    } else if (input || Math.hypot(p.vx, p.vy) > 1) {
+      if (input) {
+        this.couple.onLocalMove();
+        if (p.pose === 'sit') this.standUp();
+        else if (p.pose && !(carry && WALKING_POSES.has(p.pose))) p.clearPose();
+        // Got up from a bed or a cushion: step off the furniture first.
+        if (collides(p.x, p.y)) this.unstick(p);
+      }
+      // Ease into and out of a walk (a few hundredths of a second), so starting and
+      // stopping feel soft but never sluggish. Carrying someone is a little slower.
+      const speed = (run ? CONFIG.RUN : CONFIG.WALK) * (carry ? 0.78 : 1);
+      const k = 1 - Math.exp(-dt * (input ? 22 : 26));
+      p.vx += (ix * speed - p.vx) * k;
+      p.vy += (iy * speed - p.vy) * k;
+      if (!input && Math.hypot(p.vx, p.vy) < 6) p.vx = p.vy = 0;
+      const bx = p.x;
+      this.moveAxis(p, p.vx * dt, 0);
+      // Walked into something: lose that part of the speed instead of pushing on.
+      if (Math.abs(p.x - bx) < Math.abs(p.vx * dt) * 0.3) p.vx *= 0.5;
+      const by = p.y;
+      this.moveAxis(p, 0, p.vy * dt);
+      if (Math.abs(p.y - by) < Math.abs(p.vy * dt) * 0.3) p.vy *= 0.5;
+      if (input) {
+        p.dir = Math.abs(ix) > Math.abs(iy) ? (ix < 0 ? 'left' : 'right') : iy < 0 ? 'up' : 'down';
+      }
+      // Still gliding to a stop: keep the walk going until the feet settle.
+      moving = input || Math.hypot(p.vx, p.vy) > 14;
 
       const portal = walkPortalAt(p);
       if (portal) this.usePortal(portal);
@@ -1289,6 +1408,8 @@ export class GameEngine {
     p.moving = moving;
     p.running = run && moving;
     p.t += dt;
+    // The walk cycle follows the distance walked, so feet never slide.
+    if (!p.tween) p.stride += Math.hypot(p.x - x0, p.y - y0);
     physicsZ(p, dt);
   }
 
@@ -1301,20 +1422,50 @@ export class GameEngine {
       const f = findFree(p.x, b.y + 10, 40);
       p.x = f.x;
       p.y = f.y;
+      p.tpPending = true;
     }
   }
 
   /** Steps off furniture (a bed, a cushion) to free ground, near (nx, ny) if given. */
   private unstick(p: Player, nx = p.x, ny = p.y): void {
+    // Out of a bed: step out in front of it, or off the side nearest to (nx, ny), never
+    // behind the headboard.
+    const bed = World.spots.find((s) => s.foot && rectDist(s.foot, p.x, p.y) === 0);
+    if (bed?.foot) {
+      const f = bed.foot;
+      const side = nx < f.x + f.w / 2 ? -1 : 1;
+      const tries: Array<[number, number]> = [
+        [clamp(nx, f.x + 4, f.x + f.w - 4), f.y + f.h + 7],
+        [side < 0 ? f.x - 7 : f.x + f.w + 7, f.y + f.h * 0.65],
+        [side < 0 ? f.x + f.w + 7 : f.x - 7, f.y + f.h * 0.65],
+        [f.x + f.w / 2, f.y + f.h + 7],
+      ];
+      for (const [tx, ty] of tries) {
+        if (!collides(tx, ty)) {
+          p.x = tx;
+          p.y = ty;
+          p.tpPending = true;
+          return;
+        }
+      }
+      const free = findFree(f.x + f.w / 2, f.y + f.h + 7, 64);
+      p.x = free.x;
+      p.y = free.y;
+      p.tpPending = true;
+      return;
+    }
     if (!collides(nx, ny) && (nx !== p.x || ny !== p.y)) {
       p.x = nx;
       p.y = ny;
+      p.tpPending = true;
       return;
     }
     if (!collides(p.x, p.y)) return;
     const f = findFree(nx, ny + 10, 64);
     p.x = f.x;
     p.y = f.y;
+    // Stepping off furniture: the partner sees it at once (no standing inside the bed).
+    p.tpPending = true;
   }
 
   /** Being carried: stay with the carrier; any movement key means "let me down". */
@@ -1352,6 +1503,9 @@ export class GameEngine {
     p.tween = null;
     p.x = seats[i].x;
     p.y = seats[i].y;
+    // Into the seat at once on the partner's screen too (not lying on the floor first).
+    p.tpPending = true;
+    p.vx = p.vy = 0;
     p.setPose(pose, 0, i === 0 ? 'right' : 'left');
     p.dir = pose === 'warmhands' ? 'up' : i === 0 ? 'right' : 'left';
     Sound.sfx('pop');
@@ -1484,6 +1638,7 @@ export class GameEngine {
       p.tween = null;
       p.x = x;
       p.y = y;
+      p.vx = p.vy = 0;
       p.dir = dir;
       p.tpPending = true;
       cam.snap = true;
@@ -1534,8 +1689,14 @@ export class GameEngine {
         f.regrowAt = 0;
       }
     }
+    if (tn - this.lastPosSave > 1000) {
+      this.lastPosSave = tn;
+      this.savePosition();
+    }
     const prevNear = this.near;
-    this.near = this.nearestInteractable();
+    // Lying in bed, seated at a spot or sharing a moment: E only gets up / does nothing,
+    // so no prompt for things around (no "Lie down" while already lying down).
+    this.near = this.couple.isActive() || restingAtSpot(p) ? null : this.nearestInteractable();
 
     if (
       this.partnerHere() &&
@@ -1553,7 +1714,7 @@ export class GameEngine {
       }
     } else {
       this.sitTogether = false;
-    }
+    } 
 
     if (this.holding && (!this.partnerHere() || this.partnerDist() > 110)) {
       this.holding = false;
@@ -1568,6 +1729,56 @@ export class GameEngine {
     if (hintsChanged || placeChanged || Boolean(prevNear) !== Boolean(this.near)) {
       this.emit();
     }
+  }
+
+  /** Where the local player's last position is kept, per room and role. */
+  private posKey(): string {
+    return `twoSouls.pos.${this.net.room}.${this.net.role}`;
+  }
+
+  /** Saves where the local player stands (in play), for the next visit to this room. */
+  private savePosition(): void {
+    const p = this.me;
+    if (!p || this.phase !== 'play' || !this.net.room) return;
+    try {
+      localStorage.setItem(
+        this.posKey(),
+        JSON.stringify({ x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10, dir: p.dir, at: Date.now() }),
+      );
+    } catch {
+      // storage unavailable or full: start from the spawn next time
+    }
+  }
+
+  /**
+   * Puts the player back where they were last time in this room. Out of furniture (a
+   * bed they were lying in) onto free ground; false when there is nothing usable saved.
+   */
+  private restorePosition(p: Player): boolean {
+    let saved: { x?: unknown; y?: unknown; dir?: unknown; at?: unknown } | null = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(this.posKey()) || 'null');
+    } catch {
+      saved = null;
+    }
+    if (!saved || !isNum(saved.x) || !isNum(saved.y)) return false;
+    // Older than 60 days: the world may have changed since; start fresh.
+    if (isNum(saved.at) && Date.now() - saved.at > 60 * 24 * 3600 * 1000) return false;
+    const x = saved.x;
+    const y = saved.y;
+    if (x < TS || y < TS || x > (MW - 1) * TS || y > (WH - 1) * TS || !mapAt(x, y)) return false;
+    p.x = x;
+    p.y = y;
+    if (isDirection(saved.dir)) p.dir = saved.dir;
+    if (collides(p.x, p.y)) this.unstick(p);
+    if (collides(p.x, p.y)) {
+      const f = findFree(p.x, p.y, 96);
+      p.x = f.x;
+      p.y = f.y;
+    }
+    p.vx = p.vy = 0;
+    p.tpPending = true;
+    return true;
   }
 
   /**
@@ -1651,14 +1862,15 @@ export class GameEngine {
    **/
   private readonly emoteExtras: Partial<Record<EmoteId, () => void>> = {
     hug: () => {
-      if (this.couple.isActive()) return;
+      if (this.couple.isActive() || this.restingBlocks()) return;
       if (this.partnerDist() < CONFIG.NEAR + 8) this.startCouple('hug');
       else this.toast(`Get closer to ${this.pname()} to hug 🫂`);
     },
     kiss: () => {
       if (this.couple.isActive()) return;
-      if (this.partnerDist() < CONFIG.NEAR + 8) this.startCouple('kiss');
-      else if (this.partnerHere() && this.partner && this.me) {
+      if (this.partnerDist() < CONFIG.NEAR + 8) {
+        if (!this.restingBlocks()) this.startCouple('kiss');
+      } else if (this.partnerHere() && this.partner && this.me) {
         const P = this.partner;
         projectile(this.me, P, 'kiss', () => burst(P.x, P.y - 24, 'heart', 5, HEART_COLS));
         this.sendAction({ action: 'blowkiss' });
@@ -1683,7 +1895,8 @@ export class GameEngine {
 
   private showEmote(p: Player, em: EmoteDef): void {
     floatEmoji(p, em.icon);
-    if (em.pose && p.pose !== 'sit' && !this.couple.isActive()) p.setPose(em.pose.id, em.pose.ms);
+    // Lying in bed or seated at a spot: the emoji floats up, but nobody stands up in the bed.
+    if (em.pose && p.pose !== 'sit' && !restingAtSpot(p) && !this.couple.isActive()) p.setPose(em.pose.id, em.pose.ms);
     if (em.heartBurst) burst(p.x, p.y - 26, 'heart', 4, HEART_COLS, 14, 30);
   }
 
@@ -1723,7 +1936,27 @@ export class GameEngine {
     this.applyCouple(kind, mx, my, left);
   }
 
+  /**
+   * Hugs and kisses need both standing: lying in bed or seated at a spot, they would pull
+   * someone up inside the furniture. Says why, and returns true, when that is the case.
+   */
+  private restingBlocks(): boolean {
+    const me = this.me;
+    const P = this.partner;
+    if (me && restingAtSpot(me)) {
+      this.toast('Get up first (E) 💤');
+      return true;
+    }
+    if (P && restingAtSpot(P)) {
+      this.toast(`${this.pname()} is lying down: join them (E) or use the bed’s buttons 💕`);
+      return true;
+    }
+    return false;
+  }
+
   private applyCouple(kind: 'hug' | 'kiss', mx: number, my: number, left: PlayerRole): void {
+    // Never pulled into a standing hug from a bed or a seat (an old client might ask).
+    if ((this.me && restingAtSpot(this.me)) || (this.partner && restingAtSpot(this.partner))) return;
     const dur = kind === 'hug' ? 2800 : 2000;
     const gap = kind === 'hug' ? 5 : 5.5;
     placeCouple(this.coupleHost, { male: kind, female: kind }, dur, gap, mx, my, left);
@@ -1788,12 +2021,34 @@ export class GameEngine {
 
   /** Ask the partner for a couple action (shared/content/couple-actions.ts). */
   requestCouple(id: string): void {
-    if (this.phase !== 'play' || !this.me || !this.cooldown('couple', 400)) return;
+    if (this.phase !== 'play' || !this.me) return;
+    // Tapping the same action again while waiting: insisting (quick taps count).
+    if (this.couple.waitingFor(id)) {
+      this.insistCouple();
+      return;
+    }
+    if (!this.cooldown('couple', 400)) return;
     this.couple.request(id);
+  }
+
+  /** Another tap on our pending request: fills the effort bar. */
+  insistCouple(): void {
+    if (this.phase !== 'play' || !this.cooldown('insist', 90)) return;
+    this.couple.insist();
+  }
+
+  /** Pushing back against the partner's insisting: empties the bar a step. */
+  pushBackCouple(): void {
+    if (!this.cooldown('pushback', 90)) return;
+    this.couple.pushBack();
   }
 
   respondCouple(accept: boolean): void {
     this.couple.respond(accept);
+  }
+
+  toggleInsistIntimate(): void {
+    this.couple.toggleInsistIntimate();
   }
 
   /** Withdraw a pending request or stop the running couple action. */
@@ -1906,10 +2161,9 @@ export class GameEngine {
     this.emit();
   }
 
-  /** What the map explorer needs: spaces, the ground image, and where the player is. */
+  /** What the map explorer needs: spaces and where the player is (it draws the ground itself, see ground.ts). */
   explorerData(): {
     spaces: ExplorerSpace[];
-    ground: HTMLCanvasElement;
     current: ExplorerSpace;
     place: string;
     coords: string;
@@ -1922,7 +2176,6 @@ export class GameEngine {
     const ty = Math.floor(me.y / TS) - m.origin.y;
     return {
       spaces,
-      ground: this.ground,
       current: explorerSpaceFor(me.mapId, spaces),
       place: placeAt(me.x, me.y).name,
       coords: `${m.name} · ${tx}, ${ty}`,
@@ -1975,8 +2228,16 @@ export class GameEngine {
     this.emit();
   }
 
-  toggleMobileToolbar(): void {
-    this.toolbarOpen = !this.toolbarOpen;
+  /** Opens / closes the action wheel (Q or Tab, the actions button, the mobile button). */
+  toggleWheel(): void {
+    if (this.phase !== 'play') return;
+    this.wheelOpen = !this.wheelOpen;
+    this.emit();
+  }
+
+  closeWheel(): void {
+    if (!this.wheelOpen) return;
+    this.wheelOpen = false;
     this.emit();
   }
 
@@ -1984,6 +2245,81 @@ export class GameEngine {
     this.joy.x = x;
     this.joy.y = y;
     this.joy.run = run;
+  }
+
+  /**
+   * The couple selfie's photo (both clients, at the flash): their faces close up, the
+   * scene behind blurred. The one who took it keeps a copy (as before); both see it.
+   */
+  private takeSelfie(save: boolean): void {
+    this.flashKey++;
+    const me = this.me;
+    const P = this.partner;
+    if (!me || !P || !this.partnerHere() || !this.canvas || !this.ctx) {
+      this.emit();
+      return;
+    }
+    // The scene behind them, without them, cut out before the next frame redraws it.
+    renderWorld(this.ctx, now(), { ...this.renderState(), portrait: true });
+    const s = VIEW.s;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const mx = (me.x + P.x) / 2;
+    const my = Math.max(me.y, P.y) - 13;
+    const w = Math.min(cw, 38 * s);
+    const h = Math.min(ch, 27 * s);
+    const x = clamp(mx * s - Math.round(cam.x * s) - w / 2, 0, cw - w);
+    const y = clamp(my * s - Math.round(cam.y * s) - h / 2, 0, ch - h);
+    const scene = mk(w, h, (c) => c.drawImage(this.canvas!, x, y, w, h, 0, 0, w, h));
+    const taker = save ? me : P;
+    const person = (p: Player): SelfiePerson => ({
+      role: p.role,
+      name: p.name,
+      outfit: p.wearing(),
+      pose: p.pose === 'selfie' || p.pose === 'lean' ? p.pose : p === taker ? 'selfie' : 'lean',
+    });
+    const [L, R] = me.x <= P.x ? [me, P] : [P, me];
+    const photo = composeSelfie({
+      scene,
+      crop: { x: 0, y: 0, w, h },
+      left: person(L),
+      right: person(R),
+      place: this.zone ? this.zone.name : MAP_BY_ID[me.mapId].name,
+      date: new Date(),
+    });
+    this.selfie = { url: photo.toDataURL('image/png'), key: ++this.selfieSeq, saved: false };
+    if (save) {
+      this.downloadSelfie();
+      this.toast('📸 A selfie together, saved');
+      this.sendAction({ action: 'photo' });
+    }
+    this.emit();
+  }
+
+  /** Saves the selfie on screen as a PNG file. */
+  saveSelfie(): void {
+    if (!this.selfie || this.selfie.saved) return;
+    this.downloadSelfie();
+    this.toast('📸 Selfie saved');
+    this.emit();
+  }
+
+  dismissSelfie(key?: number): void {
+    if (!this.selfie || (key !== undefined && this.selfie.key !== key)) return;
+    this.selfie = null;
+    this.emit();
+  }
+
+  private downloadSelfie(): void {
+    const sf = this.selfie;
+    if (!sf) return;
+    const a = document.createElement('a');
+    a.href = sf.url;
+    a.download = `two-souls-selfie-${Date.now()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    this.selfie = { ...sf, saved: true };
   }
 
   takePhoto(title = ''): void {
@@ -2046,6 +2382,10 @@ export class GameEngine {
     if (this.snow.canThrow()) parts.push({ kbd: 'F', text: 'snowball' });
     if (this.holding) parts.push({ kbd: 'H', text: 'let go' });
     else if (d < CONFIG.NEAR + 16) parts.push({ kbd: 'H', text: 'hold hands' });
+    const c = this.couple.snapshot();
+    if (c.outgoing?.insist && !c.active) parts.push({ kbd: 'Tab', text: 'insist' });
+    if (c.active || c.outgoing) parts.push({ kbd: 'X', text: c.active?.carrying ? 'put down' : c.active ? 'stop' : 'take back' });
+    else parts.push({ kbd: 'Q', text: 'actions' });
     parts.push({ kbd: 'Enter', text: 'chat' });
     const key = parts.map((p) => `${p.kbd}:${p.text}`).join('|');
     if (key !== this.lastHintKey) {
@@ -2059,7 +2399,8 @@ export class GameEngine {
   private bindGameInput(): void {
     this.input.bind({
       back: () => {
-        if (this.chat.open) this.closeChat();
+        if (this.wheelOpen) this.closeWheel();
+        else if (this.chat.open) this.closeChat();
         else if (this.cafeOpen) this.closeCafe();
         else if (this.mapOpen) this.toggleMap();
         else if (this.menuOpen) this.closeMenu();
@@ -2083,6 +2424,18 @@ export class GameEngine {
       emoteSlot: (slot) => {
         const em = EMOTES[slot];
         if (em) this.doEmote(em.id);
+      },
+      toggleWheel: () => this.toggleWheel(),
+      tabKey: () => {
+        const c = this.couple.snapshot();
+        if (c.outgoing?.insist && !this.wheelOpen) this.insistCouple();
+        else if (c.incoming && c.incoming.effort > 0 && !this.wheelOpen) this.pushBackCouple();
+        else this.toggleWheel();
+      },
+      cancelAction: () => {
+        // X: stop the moment (put them down, step back) or take back our request, at once.
+        const c = this.couple.snapshot();
+        if (c.active || c.outgoing) this.cancelCouple();
       },
       reconnect: () => this.net.reconnectNow(),
     });

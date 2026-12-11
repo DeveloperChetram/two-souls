@@ -1,6 +1,7 @@
 import {
   AWAY_FACING_POSES,
   COUPLE_ACTION_BY_ID,
+  COUPLE_INSIST_TAPS,
   COUPLE_REQUEST_TIMEOUT_MS,
   type CoupleActionDef,
   type CoupleActionId,
@@ -20,7 +21,7 @@ import { Sound } from '../sound';
 import { addSnowAngel } from '../systems/snow-trail';
 import { isNum, now, rand } from '../utils';
 import type { CoupleSpot } from '../world';
-import { seatsFor, SPOT_NAMES, spotNear } from './couple-spots';
+import { restingAtSpot, seatsFor, SPOT_NAMES, spotAt, spotDist, spotNear } from './couple-spots';
 
 /** What the couple controller needs from the engine. */
 export interface CoupleHost {
@@ -45,10 +46,24 @@ export interface CoupleHost {
 }
 
 export interface CoupleSnapshot {
-  /** Request from the partner waiting for an answer. */
-  incoming: { id: string; icon: string; text: string; expiresAt: number; timeoutMs: number } | null;
-  /** Our own request waiting for the partner. */
-  outgoing: { name: string; icon: string } | null;
+  /** Request from the partner waiting for an answer; `effort` 0..1: how hard they insist. */
+  incoming: {
+    id: string;
+    /** The action asked for (for its icon). */
+    action: CoupleActionId;
+    icon: string;
+    text: string;
+    expiresAt: number;
+    timeoutMs: number;
+    effort: number;
+  } | null;
+  /**
+   * Our own request waiting for the partner. `insist`: tapping again fills the effort
+   * bar (`effort` 0..1, `taps` to fill it from empty).
+   */
+  outgoing: { name: string; icon: string; insist: boolean; effort: number; taps: number } | null;
+  /** The action we asked for and are waiting on (its buttons stay up, to tap again). */
+  outgoingId: CoupleActionId | null;
   /** Couple action currently playing. */
   active: { action: CoupleActionId; name: string; icon: string; carrying: boolean } | null;
   /** Soft fade-to-black overlay for 'moment' actions. */
@@ -56,6 +71,8 @@ export interface CoupleSnapshot {
   /** Full-screen fade of a scene step (falling asleep, the morning after). */
   scene: { fade: Exclude<CoupleFade, 'none'>; text: string; key: number } | null;
   intimateEnabled: boolean;
+  /** We let the partner insist on intimate actions. */
+  insistIntimate: boolean;
 }
 
 /** What the renderer draws for the running couple action. */
@@ -65,6 +82,7 @@ export interface CoupleRender {
 }
 
 const INTIMATE_KEY = 'twoSouls.intimateEnabled';
+const INSIST_INTIMATE_KEY = 'twoSouls.insistIntimate';
 /** Same reach the engine uses for hugs. */
 const REQUEST_REACH = 42 + 8;
 
@@ -124,12 +142,14 @@ interface ActiveAction {
  * server: server/src/modules/websocket/couple-actions.ts).
  */
 export class CoupleController {
-  private incoming: { id: string; action: CoupleActionId; expiresAt: number } | null = null;
-  private outgoing: { id: string | null; action: CoupleActionId } | null = null;
+  private incoming: { id: string; action: CoupleActionId; expiresAt: number; effort: number } | null = null;
+  private outgoing: { id: string | null; action: CoupleActionId; insist: boolean; effort: number } | null = null;
   private active: ActiveAction | null = null;
   private nextFxAt = 0;
   private sceneKey = 0;
   private intimateEnabled = readIntimatePref();
+
+  private insistIntimate = readPref(INSIST_INTIMATE_KEY, import.meta.env.DEV);
 
   constructor(private readonly host: CoupleHost) {}
 
@@ -165,23 +185,72 @@ export class CoupleController {
     }
     const spot = coupleAnchors(def).length ? spotNear(coupleAnchors(def), me.x, me.y) : null;
     const P = h.partner()!;
-    if (spot ? Math.hypot(P.x - spot.x, P.y - spot.y) > 64 : h.partnerDist() > REQUEST_REACH) {
+    if (!spot && (restingAtSpot(me) || restingAtSpot(P))) {
+      // A cuddle, a carry...: both need to be up (not lying in bed or seated at a spot).
+      h.toast(restingAtSpot(me) ? 'Get up first (E) 💤' : `${h.pname()} is lying down: join them (E) or use the bed’s buttons 💕`);
+      return;
+    }
+    if (spot ? spotDist(spot, P.x, P.y) > 64 || Math.hypot(P.x - spot.x, P.y - spot.y) > 68 : h.partnerDist() > REQUEST_REACH) {
       h.toast(spot ? `Wait for ${h.pname()} to join you ${def.icon}` : `Get closer to ${h.pname()} first ${def.icon}`);
+      return;
+    }
+    // Extra taps on the moment already playing (e.g. right after insisting won): nothing to do.
+    if (this.active?.action === id) return;
+    if (this.incoming?.action === id) {
+      // They already asked for the same thing: answering yes is the kind reply.
+      this.respond(true);
+      return;
+    }
+    if (this.incoming) {
+      h.toast(`${h.pname()} is asking you something, answer first 💌`);
       return;
     }
     if (this.active || this.outgoing) {
       h.toast(DECLINE_TEXT.busy(h.pname()));
       return;
     }
-    if (this.incoming?.action === id) {
-      // They already asked for the same thing: answering yes is the kind reply.
-      this.respond(true);
-      return;
-    }
-    this.outgoing = { id: null, action: id };
+    this.outgoing = { id: null, action: id, insist: false, effort: 0 };
     h.send(WS_EVENTS.COUPLE_REQUEST, spot ? { action: id, at: { x: spot.x, y: spot.y } } : { action: id });
     if (def.consent) h.toast(`Asked ${h.pname()}: ${def.name} ${def.icon}`);
     h.emit();
+  }
+
+  /** Is our request for this action waiting for an answer? */
+  waitingFor(id: string): boolean {
+    return this.outgoing?.action === id;
+  }
+
+  /** Another tap on our pending request: the server fills the effort bar a step. */
+  insist(): void {
+    const o = this.outgoing;
+    if (!o || !o.id) return;
+    if (!o.insist) {
+      this.host.toast(`${this.host.pname()} hasn’t turned on insisting for tender moments`);
+      return;
+    }
+    this.host.send(WS_EVENTS.COUPLE_EFFORT, { id: o.id, push: 1 });
+  }
+
+  /** Pushing back against the partner's insisting. */
+  pushBack(): void {
+    if (!this.incoming) return;
+    this.host.send(WS_EVENTS.COUPLE_EFFORT, { id: this.incoming.id, push: -1 });
+  }
+
+  /** Tells the server what we let the partner insist on. */
+  sendPrefs(): void {
+    this.host.send(WS_EVENTS.COUPLE_PREFS, { insistIntimate: this.insistIntimate && this.intimateEnabled });
+  }
+
+  toggleInsistIntimate(): void {
+    this.insistIntimate = !this.insistIntimate;
+    try {
+      localStorage.setItem(INSIST_INTIMATE_KEY, this.insistIntimate ? '1' : '0');
+    } catch {
+      // storage unavailable: keep the in-memory choice
+    }
+    this.sendPrefs();
+    this.host.emit();
   }
 
   respond(accept: boolean): void {
@@ -241,6 +310,7 @@ export class CoupleController {
     }
     if (!this.intimateEnabled && this.incoming && isIntimate(this.incoming.action)) this.respond(false);
     if (!this.intimateEnabled && this.active && isIntimate(this.active.action)) this.cancel();
+    this.sendPrefs();
     this.host.emit();
   }
 
@@ -262,6 +332,9 @@ export class CoupleController {
         break;
       case WS_EVENTS.COUPLE_END:
         this.onEnd(d);
+        break;
+      case WS_EVENTS.COUPLE_EFFORT:
+        this.onEffort(d);
         break;
     }
   }
@@ -314,13 +387,24 @@ export class CoupleController {
         this.incoming && inc
           ? {
               id: this.incoming.id,
+              action: this.incoming.action,
               icon: inc.icon,
               text: coupleText(inc.text.request, this.host.pname()),
               expiresAt: this.incoming.expiresAt,
               timeoutMs: COUPLE_REQUEST_TIMEOUT_MS,
+              effort: this.incoming.effort,
             }
           : null,
-      outgoing: out ? { name: out.name, icon: out.icon } : null,
+      outgoing:
+        out && this.outgoing
+          ? {
+              name: out.name,
+              icon: out.icon,
+              insist: this.outgoing.insist,
+              effort: this.outgoing.effort,
+              taps: COUPLE_INSIST_TAPS[out.category],
+            }
+          : null,
       active:
         a && act
           ? {
@@ -332,15 +416,41 @@ export class CoupleController {
           : null,
       momentFade: Boolean(act && act.fx === 'moment' && !act.scene),
       scene: a && a.fade !== 'none' ? { fade: a.fade, text: a.caption, key: this.sceneKey } : null,
+      outgoingId: this.outgoing?.action ?? null,
       intimateEnabled: this.intimateEnabled,
+      insistIntimate: this.insistIntimate,
     };
+  }
+
+  /** The effort bar moved (an insisting tap or a push-back), or insisting was allowed. */
+  private onEffort(d: Record<string, unknown>): void {
+    const effort = isNum(d.effort) ? Math.min(1, Math.max(0, d.effort)) : null;
+    const o = this.outgoing;
+    if (o && d.id === o.id) {
+      if (typeof d.insist === 'boolean') o.insist = d.insist;
+      if (effort !== null) {
+        if (effort > o.effort) Sound.sfx('pop');
+        o.effort = effort;
+      }
+    }
+    const inc = this.incoming;
+    if (inc && d.id === inc.id && effort !== null) {
+      if (effort > inc.effort) Sound.sfx('pop');
+      inc.effort = effort;
+      if (isNum(d.expiresIn)) inc.expiresAt = Date.now() + d.expiresIn;
+    }
+    this.host.emit();
   }
 
   private onRequest(d: Record<string, unknown>, from?: string): void {
     if (typeof d.id !== 'string' || !isCoupleActionId(d.action)) return;
     if (from === this.host.myRole()) {
       // Server acknowledged our request.
-      if (this.outgoing?.action === d.action) this.outgoing.id = d.id;
+      if (this.outgoing?.action === d.action) {
+        this.outgoing.id = d.id;
+        this.outgoing.insist = d.insist === true;
+        this.host.emit();
+      }
       return;
     }
     if (isIntimate(d.action) && !this.intimateEnabled) {
@@ -348,7 +458,7 @@ export class CoupleController {
       return;
     }
     const ms = isNum(d.expiresIn) ? d.expiresIn : COUPLE_REQUEST_TIMEOUT_MS;
-    this.incoming = { id: d.id, action: d.action, expiresAt: Date.now() + ms };
+    this.incoming = { id: d.id, action: d.action, expiresAt: Date.now() + ms, effort: 0 };
     Sound.sfx('msg');
     this.host.emit();
   }
@@ -359,7 +469,10 @@ export class CoupleController {
       this.incoming = null;
       if (reason === 'withdrawn') this.host.toast(`${this.host.pname()} changed their mind`);
     }
-    if (this.outgoing && (d.id === this.outgoing.id || (!d.id && d.action === this.outgoing.action))) {
+    // A 'busy' / 'cooldown' reply to a repeated request is about that request only:
+    // our own pending one (which has an id) keeps going.
+    const aboutRepeat = !d.id && (reason === 'busy' || reason === 'cooldown') && Boolean(this.outgoing?.id);
+    if (this.outgoing && !aboutRepeat && (d.id === this.outgoing.id || (!d.id && d.action === this.outgoing.action))) {
       this.outgoing = null;
       if (reason !== 'withdrawn') {
         const text = DECLINE_TEXT[reason] ?? DECLINE_TEXT.declined;
@@ -385,9 +498,10 @@ export class CoupleController {
     const me = h.me();
     this.incoming = null;
     this.outgoing = null;
-    const dur = isNum(d.durationMs) ? d.durationMs : def.durationMs;
+    // 0: until put down (a carry).
+    const dur = isNum(d.durationMs) ? d.durationMs || Infinity : def.durationMs;
     const kinds = coupleAnchors(def);
-    const spot = kinds.length ? spotNear(kinds, d.mx, d.my, 6) : null;
+    const spot = kinds.length ? spotAt(kinds, d.mx, d.my) : null;
     this.active = {
       id: d.id,
       action: d.action,
@@ -416,7 +530,13 @@ export class CoupleController {
       P?.setPose(poses[P.role], dur, d.left === P.role ? 'right' : 'left');
     }
     const mine = d.initiator === h.myRole();
-    h.toast(coupleText(mine && def.text.initiator ? def.text.initiator : def.text.started, h.pname()));
+    const started = coupleText(mine && def.text.initiator ? def.text.initiator : def.text.started, h.pname());
+    if (d.insisted === true) {
+      // Won over by insisting.
+      h.toast(mine ? `Your effort paid off 💪 ${started}` : `${h.pname()} wouldn’t give up 💞 ${started}`);
+    } else {
+      h.toast(started);
+    }
     h.emit();
   }
 
@@ -610,10 +730,20 @@ function isIntimate(id: CoupleActionId): boolean {
   return COUPLE_ACTION_BY_ID[id].category === 'intimate';
 }
 
-function readIntimatePref(): boolean {
+function readPref(key: string, fallback: boolean): boolean {
   try {
-    return localStorage.getItem(INTIMATE_KEY) !== '0';
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v === '1';
   } catch {
-    return true;
+    return fallback;
   }
+}
+
+function readIntimatePref(): boolean {
+  // try {
+  //   return localStorage.getItem(INTIMATE_KEY) !== '0';
+  // } catch {
+  //   return true;
+  // }
+  return true; 
 }

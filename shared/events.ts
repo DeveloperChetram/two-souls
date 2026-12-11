@@ -19,6 +19,14 @@ export const WS_EVENTS = {
   COUPLE_CANCEL: 'COUPLE_CANCEL',
   /** Server -> both: the running couple action ended. */
   COUPLE_END: 'COUPLE_END',
+  /**
+   * Insisting on a pending request. Client -> server: { id, push: 1 } from the one who
+   * asked (another tap), { id, push: -1 } from the partner (pushing back).
+   * Server -> both: { id, effort } (0..1); at 1 the action starts.
+   */
+  COUPLE_EFFORT: 'COUPLE_EFFORT',
+  /** Client -> server: { insistIntimate }: may the partner insist on intimate actions. */
+  COUPLE_PREFS: 'COUPLE_PREFS',
   /** Server -> client: the world events running now ({ active: ActiveWorldEvent[], started }). */
   WORLD_EVENT_STATE: 'WORLD_EVENT_STATE',
   /** Server -> both: the room's day/night clock moved ({ offsetMs, reason }). */

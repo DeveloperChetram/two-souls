@@ -37,6 +37,8 @@ export interface ActiveClient {
   outfit: OutfitId | null;
   /** Map the player is on (derived from the position). */
   mapId: MapId;
+  /** The player lets their partner insist on intimate actions (COUPLE_PREFS). */
+  insistIntimate?: boolean;
 }
 
 export interface PendingCoupleRequest {
@@ -47,16 +49,20 @@ export interface PendingCoupleRequest {
   timer: NodeJS.Timeout;
   /** Spot of an anchored action (bed, bonfire...), or null. */
   at: { x: number; y: number } | null;
+  /** Insisting (0..1): taps from the one who asked, minus the partner's push-backs. */
+  effort: number;
+  /** Last counted tap per role (COUPLE_INSIST_MIN_GAP_MS). */
+  lastTap: Partial<Record<PlayerRole, number>>;
 }
 
 export interface ActiveCoupleAction {
   id: string;
   action: CoupleActionId;
   initiator: PlayerRole;
+  /** Infinity for a carry (it lasts until put down). */
   endsAt: number;
-  timer: NodeJS.Timeout;
-  /** Carry actions: when the players first drifted apart (walking through a door). */
-  apartSince?: number;
+  /** Ends the action when its time is up; none for a carry. */
+  timer?: NodeJS.Timeout;
 }
 
 /** In-memory couple-action state (see modules/websocket/couple-actions.ts). Never persisted. */

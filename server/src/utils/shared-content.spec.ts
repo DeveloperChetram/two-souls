@@ -22,9 +22,11 @@ import {
   isWorldEventId,
   WORLD_EVENTS,
   WORLD_FX,
+  neighboursOf,
   sameSpace,
   spaceOf,
-  spaceTiles,
+  areaOf,
+  areaTiles,
   mapIdAt,
   type MapId,
   DAY_CYCLE_MS,
@@ -213,7 +215,9 @@ describe('shared content registry', () => {
         for (const c of (m.connections ?? []) as readonly Conn[]) {
           const n = MAP_BY_ID[c.to as MapId];
           expect(n).toBeDefined();
-          expect(n.region).toBe(m.region);
+          // Open edges join outdoor maps (a region's maps, or e.g. the valley and the pass).
+          expect(n.kind).toBe('outdoor');
+          expect(m.kind).toBe('outdoor');
           const back = ((n.connections ?? []) as readonly Conn[]).find((b) => b.to === m.id);
           expect(back?.side).toBe(opposite[c.side]);
           const vertical = c.side === 'north' || c.side === 'south';
@@ -232,21 +236,52 @@ describe('shared content registry', () => {
       }
     });
 
-    it('treat a whole region as one space, and other maps as their own', () => {
+    it('join the valley and Himachal into one open world, and keep other maps their own', () => {
+      // The valley walks into Himachal through the Snowline Pass: one space.
       expect(sameSpace('manali', 'solang')).toBe(true);
-      expect(sameSpace('manali', 'valley')).toBe(false);
+      expect(sameSpace('valley', 'snowline_pass')).toBe(true);
+      expect(sameSpace('valley', 'old_manali')).toBe(true);
+      expect(spaceOf('old_manali')).toBe('valley');
+      // Houses, Himachal interiors and the beach (by boat) are not joined.
       expect(sameSpace('valley', 'cottage')).toBe(false);
-      expect(spaceOf('old_manali')).toBe('himachal');
-      expect(spaceOf('valley')).toBe('valley');
-      const t = spaceTiles('palchan');
-      const solang = MAP_BY_ID.solang;
+      expect(sameSpace('valley', 'moonshell_beach')).toBe(false);
+      expect(sameSpace('old_manali', 'cushion_cafe')).toBe(false);
+      // Areas (minimap, explorer island) stay per region.
+      expect(areaOf('palchan')).toBe('himachal');
+      expect(areaOf('valley')).toBe('valley');
+      const pass = MAP_BY_ID.snowline_pass;
       const old = MAP_BY_ID.old_manali;
-      expect(t).toEqual({ x: solang.origin.x, y: solang.origin.y, w: 64, h: old.origin.y + old.h - solang.origin.y });
+      expect(areaTiles('palchan')).toEqual({ x: pass.origin.x, y: 0, w: pass.w + 64, h: old.origin.y + old.h });
+      // The pass sits right of the valley, level with it.
+      expect(pass.origin).toEqual({ x: MAP_BY_ID.valley.w, y: 0 });
+      expect(neighboursOf('snowline_pass').map((m) => m.id).sort()).toEqual(['solang', 'valley']);
+      // Walking east out of the valley along the main road lands on the pass, with no gap.
+      const edgeX = MAP_BY_ID.valley.w * TILE_SIZE;
+      const roadY = 30.5 * TILE_SIZE;
+      expect(mapIdAt(edgeX - 1, roadY)).toBe('valley');
+      expect(mapIdAt(edgeX, roadY)).toBe('snowline_pass');
       // Walking south across the Manali edge lands in Old Manali, with no gap.
       const edgeY = (MAP_BY_ID.manali.origin.y + MAP_BY_ID.manali.h) * TILE_SIZE;
       const x = (MAP_BY_ID.manali.origin.x + 13) * TILE_SIZE;
       expect(mapIdAt(x, edgeY - 1)).toBe('manali');
       expect(mapIdAt(x, edgeY)).toBe('old_manali');
+    });
+
+    it('never overlap two maps, and keep pinned places where saved games expect them', () => {
+      for (const a of MAPS) {
+        for (const b of MAPS) {
+          if (a === b) continue;
+          const apart =
+            a.origin.x + a.w <= b.origin.x ||
+            b.origin.x + b.w <= a.origin.x ||
+            a.origin.y + a.h <= b.origin.y ||
+            b.origin.y + b.h <= a.origin.y;
+          expect(apart).toBe(true);
+        }
+      }
+      expect(MAP_BY_ID.valley.origin).toEqual({ x: 0, y: 0 });
+      expect(MAP_BY_ID.cottage.origin).toEqual({ x: 0, y: 64 });
+      expect(MAP_BY_ID.moonshell_beach.origin).toEqual({ x: 0, y: 82 });
     });
 
     it('keep the world small enough for one ground canvas on mobile browsers', () => {

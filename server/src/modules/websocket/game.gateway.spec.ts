@@ -410,6 +410,75 @@ describe('GameGateway', () => {
       }
     });
 
+    describe('insisting', () => {
+      let now = 0;
+      let spy: jest.SpyInstance;
+      beforeEach(() => {
+        now = Date.now();
+        spy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      });
+      afterEach(() => spy.mockRestore());
+      const tap = (who: WebSocket, push: number, id: unknown) => {
+        now += 120;
+        gateway.handleCoupleEffort(who, { data: { id, push } });
+      };
+
+      it('starts a basic action after enough taps, the partner pushing back a step at a time', () => {
+        gateway.handleCoupleRequest(male, { data: { action: 'cuddle' } });
+        const echo = lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!;
+        expect(echo.data.insist).toBe(true);
+        const id = echo.data.id;
+        for (let i = 0; i < 5; i++) tap(male, 1, id);
+        expect(lastOf(sFemale, WS_EVENTS.COUPLE_EFFORT)?.data.effort).toBeCloseTo(5 / 6, 2);
+        tap(female, -1, id);
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_EFFORT)?.data.effort).toBeCloseTo(4 / 6, 2);
+        // The wrong direction for each player, a stale id: ignored.
+        tap(female, 1, id);
+        tap(male, -1, id);
+        tap(male, 1, 'nope');
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_EFFORT)?.data.effort).toBeCloseTo(4 / 6, 2);
+        tap(male, 1, id);
+        // A second tap right away counts once.
+        gateway.handleCoupleEffort(male, { data: { id, push: 1 } });
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_EFFORT)?.data.effort).toBeCloseTo(5 / 6, 2);
+        expect(lastOf(sFemale, WS_EVENTS.COUPLE_START)).toBeUndefined();
+        tap(male, 1, id);
+        expect(lastOf(sFemale, WS_EVENTS.COUPLE_START)?.data).toMatchObject({ action: 'cuddle', insisted: true });
+      });
+
+      it('still lets the partner say no while being insisted on', () => {
+        gateway.handleCoupleRequest(male, { data: { action: 'cuddle' } });
+        const id = lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!.data.id;
+        for (let i = 0; i < 5; i++) tap(male, 1, id);
+        gateway.handleCoupleResponse(female, { data: { id, accept: false } });
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_DECLINED)?.data.reason).toBe('declined');
+        tap(male, 1, id);
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_START)).toBeUndefined();
+      });
+
+      it('insists on intimate actions only when the partner allowed it, with more effort', () => {
+        gateway.handleCoupleRequest(male, { data: { action: 'tender_moment' } });
+        let id = lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!.data.id;
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!.data.insist).toBe(false);
+        for (let i = 0; i < 20; i++) tap(male, 1, id);
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_EFFORT)).toBeUndefined();
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_START)).toBeUndefined();
+
+        // She allows it: the waiting request learns it can be insisted on.
+        gateway.handleCouplePrefs(female, { data: { insistIntimate: true } });
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_EFFORT)?.data).toMatchObject({ id, insist: true });
+        gateway.handleCoupleCancel(male);
+        now += 4000;
+        gateway.handleCoupleRequest(male, { data: { action: 'tender_moment' } });
+        id = lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!.data.id;
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_REQUEST)!.data.insist).toBe(true);
+        for (let i = 0; i < 11; i++) tap(male, 1, id);
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_START)).toBeUndefined();
+        tap(male, 1, id);
+        expect(lastOf(sMale, WS_EVENTS.COUPLE_START)?.data).toMatchObject({ action: 'tender_moment', insisted: true });
+      });
+    });
+
     /** Pixel centre of tile (tx, ty) of a map. */
     const px = (map: 'solang' | 'apple_blossom_cabin', tx: number, ty: number) => {
       const o = MAP_BY_ID[map].origin as { x: number; y: number };
@@ -453,29 +522,30 @@ describe('GameGateway', () => {
       expect(lastOf(sMale, WS_EVENTS.COUPLE_START)?.data.action).toBe('snow_angels');
     });
 
-    it('keeps a piggyback ride going for a moment while the rider catches up', () => {
-      let now = Date.now();
-      const spy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    it('keeps a carry going, however far and long, until put down', () => {
+      jest.useFakeTimers();
       try {
-        gateway.handleCoupleRequest(male, { data: { action: 'piggyback' } });
-        accept();
-        expect(lastOf(sMale, WS_EVENTS.COUPLE_START)?.data.action).toBe('piggyback');
-
-        gateway.handleMove(male, { data: { x: 1400, y: 500, dir: 'right' } });
-        now += 1000;
-        gateway.handleMove(male, { data: { x: 1400, y: 500, dir: 'right' } });
-        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)).toBeUndefined();
-        // Caught up: the grace resets
-        gateway.handleMove(female, { data: { x: 1400, y: 500, dir: 'right' } });
-        gateway.handleMove(male, { data: { x: 600, y: 500, dir: 'right' } });
-        now += 2000;
-        gateway.handleMove(male, { data: { x: 600, y: 500, dir: 'right' } });
-        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)).toBeUndefined();
-        now += 1000;
-        gateway.handleMove(male, { data: { x: 600, y: 500, dir: 'right' } });
-        expect(lastOf(sMale, WS_EVENTS.COUPLE_END)?.data.reason).toBe('apart');
+        for (const action of ['piggyback', 'carry_arms'] as const) {
+          gateway.handleCoupleRequest(male, { data: { action } });
+          accept();
+          const start = lastOf(sMale, WS_EVENTS.COUPLE_START)?.data;
+          expect(start?.action).toBe(action);
+          expect(start?.durationMs).toBe(0);
+          // The carrier walks off; the rider's position lags behind (a door, a hidden tab).
+          gateway.handleMove(male, { data: { x: 1400, y: 500, dir: 'right' } });
+          jest.advanceTimersByTime(10 * 60 * 1000);
+          gateway.handleMove(male, { data: { x: 1500, y: 500, dir: 'right' } });
+          expect(lastOf(sMale, WS_EVENTS.COUPLE_END)).toBeUndefined();
+          // Put down by the carrier.
+          gateway.handleCoupleCancel(male);
+          expect(lastOf(sMale, WS_EVENTS.COUPLE_END)?.data.reason).toBe('cancelled');
+          sMale.sent.length = 0;
+          sFemale.sent.length = 0;
+          moveBoth({ x: 600, y: 500 });
+          jest.advanceTimersByTime(4000);
+        }
       } finally {
-        spy.mockRestore();
+        jest.useRealTimers();
       }
     });
 

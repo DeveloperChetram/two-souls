@@ -48,13 +48,16 @@ export const POSE_DEFS = [
   { id: 'carry', facesFront: false, walks: true },
   { id: 'ride', facesFront: false },
   { id: 'liftcarry', facesFront: false, walks: true },
-  { id: 'cradled', facesFront: true, eyesClosed: true },
+  // Carried in arms: sitting across them, drawn sideways (couple-scene.ts picks the side).
+  { id: 'cradled', facesFront: false, eyesClosed: true },
   { id: 'throw', facesFront: false },
   { id: 'shiver', facesFront: true, eyesClosed: true },
   { id: 'cafesit', facesFront: false, facesPartner: true },
   { id: 'sleep', facesFront: true, lies: true, eyesClosed: true },
   { id: 'bedcuddle', facesFront: false, facesPartner: true, lies: true, eyesClosed: true },
   { id: 'awake', facesFront: true, lies: true },
+  // In bed together, rocking under the quilt ('Fun'); drawn turned toward the partner.
+  { id: 'bedfun', facesFront: false, facesPartner: true, lies: true, eyesClosed: true },
 ] as const satisfies readonly PoseDef[];
 
 export type Pose = (typeof POSE_DEFS)[number]['id'];

@@ -1,6 +1,10 @@
 export const PROTOCOL_VERSION = 1;
 
-export const ROOM_REGEX = /^[a-z0-9][a-z0-9-]{11,31}$/;
+/**
+ * Room codes: six letters (new rooms, easy to share, e.g. "ROSEKX", stored lower case),
+ * or the older long codes (12-32 letters, digits and dashes), which keep working.
+ */
+export const ROOM_REGEX = /^(?:[a-z]{6}|[a-z0-9][a-z0-9-]{11,31})$/;
 
 export const TILE_SIZE = 16;
 /** Size of the original valley map. World size comes from the maps (content/maps.ts: WORLD_MAX_X/Y). */

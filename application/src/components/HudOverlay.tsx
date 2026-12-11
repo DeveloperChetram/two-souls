@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { EMOTES } from '@shared/content';
 import { CAFE_MENU } from '../game/features/cafe';
 import { gameEngine, type GameSnapshot } from '../game/engine';
+import { ActionWheel } from './ActionWheel';
 import { ChatPanel } from './ChatPanel';
+import { Icon } from './icons';
 
 interface HudOverlayProps {
   snap: GameSnapshot;
@@ -234,10 +235,15 @@ export function HudOverlay({ snap }: HudOverlayProps) {
                 key={a.id}
                 type="button"
                 data-couple={a.id}
-                title={`${a.name} (asks ${snap.partnerName})`}
+                className={snap.couple.outgoingId === a.id ? 'on' : ''}
+                title={
+                  snap.couple.outgoingId === a.id ? `Tap again to insist` : `${a.name} (asks ${snap.partnerName})`
+                }
                 onClick={() => gameEngine.requestCouple(a.id)}
               >
-                <span className="pa-icon">{a.icon}</span>
+                <span className="pa-icon">
+                  <Icon name={a.id} size={16} fallback={a.icon} />
+                </span>
                 {a.name}
               </button>
             ))}
@@ -268,18 +274,29 @@ export function HudOverlay({ snap }: HudOverlayProps) {
       {snap.couple.incoming && (
         <div id="coupleAsk" className="panel" key={snap.couple.incoming.id} role="dialog">
           <div className="ask-text">
-            <span className="ask-icon">{snap.couple.incoming.icon}</span>
+            <span className="ask-icon">
+              <Icon name={snap.couple.incoming.action} size={20} fallback={snap.couple.incoming.icon} />
+            </span>
             {snap.couple.incoming.text}
           </div>
+          {snap.couple.incoming.effort > 0 && (
+            <EffortBar effort={snap.couple.incoming.effort} label={`${snap.partnerName} is insisting…`} />
+          )}
           <div className="ask-btns">
             <button type="button" className="btn primary" onClick={() => gameEngine.respondCouple(true)}>
               Yes {!snap.isTouch && <kbd>Y</kbd>}
             </button>
+            {snap.couple.incoming.effort > 0 && (
+              <button type="button" className="btn push" onClick={() => gameEngine.pushBackCouple()}>
+                Push back {!snap.isTouch && <kbd>Tab</kbd>}
+              </button>
+            )}
             <button type="button" className="btn" onClick={() => gameEngine.respondCouple(false)}>
               Not now {!snap.isTouch && <kbd>N</kbd>}
             </button>
           </div>
           <div
+            key={snap.couple.incoming.expiresAt}
             className="ask-timer"
             style={{
               animationDuration: `${Math.max(0, snap.couple.incoming.expiresAt - Date.now())}ms`,
@@ -288,21 +305,59 @@ export function HudOverlay({ snap }: HudOverlayProps) {
         </div>
       )}
 
-      {(snap.couple.outgoing || snap.couple.active) && (
+      {snap.couple.active && (
         <div id="coupleStatus" className="panel">
-          {snap.couple.active ? (
-            <span>
-              {snap.couple.active.icon} {snap.couple.active.name}
-              <small> · {snap.couple.active.carrying ? 'walk anywhere, ✕ to put down' : 'move to stop'}</small>
-            </span>
-          ) : (
-            <span>
-              {snap.couple.outgoing!.icon} Waiting for {snap.partnerName}…
-            </span>
-          )}
-          <button type="button" title="Stop" onClick={() => gameEngine.cancelCouple()}>
-            ✕
+          <span className="st-line">
+            <Icon name={snap.couple.active.action} size={16} fallback={snap.couple.active.icon} /> {snap.couple.active.name}
+            <small>
+              {' · '}
+              {snap.couple.active.carrying
+                ? `walk anywhere, ${snap.isTouch ? '✕' : 'X'} to put down`
+                : snap.isTouch
+                  ? 'move to stop'
+                  : 'move or X to stop'}
+            </small>
+          </span>
+          {!snap.isTouch && <kbd className="stop-key">X</kbd>}
+          <button type="button" title={snap.isTouch ? 'Stop' : 'Stop (X)'} onClick={() => gameEngine.cancelCouple()}>
+            <Icon name="close" size={13} />
           </button>
+        </div>
+      )}
+
+      {!snap.couple.active && snap.couple.outgoing && (
+        <div id="insistCard" className="panel" role="status">
+          <div className="ic-head">
+            <span className="ic-icon">
+              <Icon name={snap.couple.outgoingId ?? ''} size={22} fallback={snap.couple.outgoing.icon} />
+            </span>
+            <span className="ic-text">
+              <b>{snap.couple.outgoing.name}</b>
+              <small>Waiting for {snap.partnerName}…</small>
+            </span>
+          </div>
+          {snap.couple.outgoing.insist ? (
+            <>
+              <EffortBar
+                effort={snap.couple.outgoing.effort}
+                label={`Insist to win ${snap.partnerName} over · ${Math.round(snap.couple.outgoing.effort * snap.couple.outgoing.taps)} / ${snap.couple.outgoing.taps}`}
+              />
+              <div className="ic-btns">
+                <button type="button" className="btn primary insist" onClick={() => gameEngine.insistCouple()}>
+                  Insist {!snap.isTouch && <kbd>Tab</kbd>}
+                </button>
+                <button type="button" className="btn" onClick={() => gameEngine.cancelCouple()}>
+                  Take back {!snap.isTouch && <kbd>X</kbd>}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="ic-btns">
+              <button type="button" className="btn" onClick={() => gameEngine.cancelCouple()}>
+                Take back {!snap.isTouch && <kbd>X</kbd>}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -325,41 +380,21 @@ export function HudOverlay({ snap }: HudOverlayProps) {
         ))}
       </div>
 
-      <div id="toolbar" className={`panel${snap.toolbarOpen ? ' open' : ''}`}>
-        {EMOTES.map((em, i) => (
-          <button
-            key={em.id}
-            type="button"
-            title={`${em.name} (${(i + 1) % 10})`}
-            onClick={() => gameEngine.doEmote(em.id)}
-          >
-            {em.icon}
-          </button>
-        ))}
-        <span className="sep" />
-        <button
-          type="button"
-          title="Hold hands (H)"
-          data-hands="1"
-          className={snap.holding ? 'on' : ''}
-          onClick={() => gameEngine.toggleHands()}
-        >
-          🤝
-        </button>
-        <span className="tb-break" />
-        {snap.coupleBar.map((a) => (
-          <button
-            key={a.id}
-            type="button"
-            title={a.consent ? `${a.name} (asks ${snap.partnerName})` : a.name}
-            data-couple={a.id}
-            className={snap.couple.active?.action === a.id ? 'on' : ''}
-            onClick={() => gameEngine.requestCouple(a.id)}
-          >
-            {a.icon}
-          </button>
-        ))}
-      </div>
+      <button
+        type="button"
+        id="wheelBtn"
+        className={`panel${snap.wheelOpen ? ' on' : ''}`}
+        title="Actions (Q or Tab)"
+        onClick={() => gameEngine.toggleWheel()}
+      >
+        <Icon name="actions" size={22} />
+        <span className="wb-label">Actions</span>
+        <kbd>Q</kbd>
+      </button>
+
+      {snap.wheelOpen && <ActionWheel snap={snap} />}
+
+      {snap.selfie && <SelfieCard key={`selfie-${snap.selfie.key}`} selfie={snap.selfie} />}
 
       <div id="mobile">
         <div
@@ -379,10 +414,10 @@ export function HudOverlay({ snap }: HudOverlayProps) {
             type="button"
             className="mbtn"
             id="mEmote"
-            title="Emotes"
-            onClick={() => gameEngine.toggleMobileToolbar()}
+            title="Actions"
+            onClick={() => gameEngine.toggleWheel()}
           >
-            😊
+            <Icon name="actions" size={24} />
           </button>
           <button
             type="button"
@@ -412,6 +447,44 @@ export function HudOverlay({ snap }: HudOverlayProps) {
             E
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Effort bar for insisting on a request: when it reaches the green end, it happens. */
+function EffortBar({ effort, label }: { effort: number; label: string }) {
+  return (
+    <div className="effort" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(effort * 100)}>
+      <div className="effort-label">{label}</div>
+      <div className="effort-track">
+        <div className="effort-fill" style={{ width: `${effort * 100}%` }} />
+        <div className="effort-goal" />
+      </div>
+    </div>
+  );
+}
+
+/** The couple selfie as a polaroid, on both screens for a while (Save keeps a copy). */
+function SelfieCard({ selfie }: { selfie: NonNullable<GameSnapshot['selfie']> }) {
+  useEffect(() => {
+    const t = setTimeout(() => gameEngine.dismissSelfie(selfie.key), 9000);
+    return () => clearTimeout(t);
+  }, [selfie.key]);
+  return (
+    <div id="selfieCard" role="dialog" aria-label="Your selfie">
+      <img src={selfie.url} alt="Your selfie together" draggable={false} />
+      <div className="sc-btns">
+        {selfie.saved ? (
+          <span className="sc-saved">Saved</span>
+        ) : (
+          <button type="button" className="btn primary" onClick={() => gameEngine.saveSelfie()}>
+            Save photo
+          </button>
+        )}
+        <button type="button" className="btn" onClick={() => gameEngine.dismissSelfie(selfie.key)}>
+          Close
+        </button>
       </div>
     </div>
   );

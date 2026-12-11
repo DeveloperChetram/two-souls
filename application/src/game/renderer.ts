@@ -2,6 +2,7 @@ import { AMB, drawSwans } from './ambient';
 import { cam, VIEW } from './camera';
 import type { FloatingEmoji } from './effects';
 import { drawFxWorld } from './effects';
+import { drawGround, prefetchGround } from './ground';
 import { drawChar, PAL, Player } from './player';
 import { ell, lerp, hash2, pxHeart, roundRect, wrapLines } from './utils';
 import {
@@ -12,7 +13,6 @@ import {
   sameSpace,
   type SnowmanSiteId,
   type SnowmanState,
-  spaceRect,
   type WorldFxId,
 } from '@shared/content';
 import type { CoupleRender } from './features/couple';
@@ -21,10 +21,12 @@ import { drawSnowman } from './features/snow-play';
 import { drawBedQuilt, drawCarry, drawHeld, drawSharedBlanket, drawTableCups, QUILT_SORT_DY } from './systems/couple-scene';
 import { drawEventFx } from './systems/event-fx';
 import { drawSnowTrail } from './systems/snow-trail';
-import { minimapBase, minimapPosition, minimapViewFor } from './maps/runtime';
+import { minimapBase, minimapPosition, minimapViewFor, spaceRects } from './maps/runtime';
 import {
   FLOWER_KINDS,
   type Interactable,
+  lightsNear,
+  objectsNear,
   roomOf,
   type SpritesBank,
   T,
@@ -45,7 +47,6 @@ export interface RenderContextState {
   skyNow: { r: number; g: number; b: number; night: number };
   isTouch: boolean;
   emo: FloatingEmoji[];
-  ground: HTMLCanvasElement;
   spr: SpritesBank;
   /** Effects of the world events running on the player's map. */
   eventFx: readonly WorldFxId[];
@@ -55,6 +56,11 @@ export interface RenderContextState {
   couple: CoupleRender | null;
   quilt: QuiltTheme;
   snowman(id: SnowmanSiteId): SnowmanState;
+  /**
+   * The scene without the two players, their tags or prompts: the background of the
+   * selfie photo (features/selfie.ts).
+   */
+  portrait?: boolean;
 }
 
 const toScreen = (x: number, y: number, rx: number, ry: number): [number, number] => [
@@ -68,16 +74,20 @@ function drawHands(ctx: CanvasRenderingContext2D, tn: number, a: Player, b: Play
   if (d > 110) return;
   const L = a.x <= b.x ? a : b;
   const Rr = L === a ? b : a;
-  const hx1 = L.x + (L.dir === 'up' || L.dir === 'down' ? 6 : 2);
-  const hy1 = L.y - 7 - L.z + (L.pose === 'sit' ? 2 : 0);
-  const hx2 = Rr.x - (Rr.dir === 'up' || Rr.dir === 'down' ? 6 : 2);
-  const hy2 = Rr.y - 7 - Rr.z + (Rr.pose === 'sit' ? 2 : 0);
-  const n = Math.max(1, Math.ceil(Math.hypot(hx2 - hx1, hy2 - hy1)));
+  // From hand to hand (the detailed characters' hands, see char-hd.ts).
+  const hx1 = L.x + (L.dir === 'up' || L.dir === 'down' ? 5.75 : 1.5);
+  const hy1 = L.y - 7.5 - L.z + (L.pose === 'sit' ? 2 : 0);
+  const hx2 = Rr.x - (Rr.dir === 'up' || Rr.dir === 'down' ? 5.75 : 1.5);
+  const hy2 = Rr.y - 7.5 - Rr.z + (Rr.pose === 'sit' ? 2 : 0);
+  // A fine thread in half pixels, sagging a little, swaying gently.
+  const len = Math.hypot(hx2 - hx1, hy2 - hy1);
+  const n = Math.max(2, Math.ceil(len * 2));
+  const sway = Math.sin(tn / 600) * 0.6;
   ctx.fillStyle = '#ff7aa2';
   for (let i = 0; i <= n; i++) {
     const k = i / n;
-    const sag = Math.sin(Math.PI * k) * Math.min(6, n * 0.08);
-    ctx.fillRect(Math.round(lerp(hx1, hx2, k)), Math.round(lerp(hy1, hy2, k) + sag), 1, 1);
+    const sag = Math.sin(Math.PI * k) * (Math.min(6, len * 0.08) + sway);
+    ctx.fillRect(Math.round(lerp(hx1, hx2, k) * 2) / 2, Math.round((lerp(hy1, hy2, k) + sag) * 2) / 2, 0.5, 0.5);
   }
   pxHeart(
     ctx,
@@ -273,7 +283,8 @@ function drawOverlays(
   }
 
   if (state.near && state.phase === 'play') {
-    const self = Math.abs(state.near.x - me.x) < 16 && Math.abs(state.near.y - me.y) < 24;
+    // Big things (a bed) show the prompt beside the player, wherever they stand round it.
+    const self = Boolean(state.near.zone) || (Math.abs(state.near.x - me.x) < 16 && Math.abs(state.near.y - me.y) < 24);
     const [px, py] = self
       ? toScreen(me.x + 16, me.y - me.z - 12, rx, ry)
       : toScreen(state.near.x, state.near.y - (state.near.h || 26), rx, ry);
@@ -359,23 +370,16 @@ export function renderWorld(
   ctx.imageSmoothingEnabled = false;
   ctx.save();
 
-  // Only the current space (map, or whole region) is visible; the valley is never clipped.
-  if (room) {
-    ctx.beginPath();
-    ctx.rect(room.rx * TS, room.ry * TS, room.w * TS, room.h * TS);
-    ctx.clip();
-  } else if (mapId !== DEFAULT_MAP_ID) {
-    const r = spaceRect(mapId);
-    ctx.beginPath();
-    ctx.rect(r.x, r.y, r.w, r.h);
-    ctx.clip();
-  }
+  // Only the current space is visible: the room, or the maps joined by land to this one
+  // (the valley and Himachal are one open world; the houses and other places are not).
+  ctx.beginPath();
+  if (room) ctx.rect(room.rx * TS, room.ry * TS, room.w * TS, room.h * TS);
+  else for (const r of spaceRects(mapId)) ctx.rect(r.x, r.y, r.w, r.h);
+  ctx.clip();
 
-  const sx = Math.max(0, Math.floor(cx));
-  const sy = Math.max(0, Math.floor(cy));
-  const sw = Math.min(state.ground.width - sx, Math.ceil(vw) + 2);
-  const sh = Math.min(state.ground.height - sy, Math.ceil(vh) + 2);
-  if (sw > 0 && sh > 0) ctx.drawImage(state.ground, sx, sy, sw, sh, sx, sy, sw, sh);
+  // The ground, painted in chunks as they come into view (ground.ts); the next ones while idle.
+  drawGround(ctx, cx, cy, vw, vh);
+  prefetchGround(cx, cy, vw, vh);
 
   const tx0 = Math.floor(cx / TS);
   const ty0 = Math.floor(cy / TS);
@@ -460,12 +464,12 @@ export function renderWorld(
   }
   type SceneEntry = Player | (typeof World.objects)[number] | SceneDraw;
   const list: SceneEntry[] = [];
-  for (const o of World.objects) {
+  for (const o of objectsNear(cx, cy, vw, vh)) {
     if (o.bx < cx + vw && o.bx + o.bw > cx && o.by < cy + vh && o.by + o.bh > cy) list.push(o);
   }
   const inView = (x: number, y: number, m = 40) => x > cx - m && x < cx + vw + m && y > cy - m && y < cy + vh + m;
   const players: Player[] = [];
-  if (showPlayers && state.me) {
+  if (showPlayers && state.me && !state.portrait) {
     players.push(state.me);
     if (state.partner && state.partner.online && state.partner.hasPos && sameSpace(state.partner.mapId, mapId)) {
       players.push(state.partner);
@@ -487,7 +491,7 @@ export function renderWorld(
   for (const sp of World.spots) {
     if (sp.kind !== 'bed' || !inView(sp.x, sp.y)) continue;
     const under = players.filter((p) => bedOf(p) === sp);
-    list.push({ y: sp.y + QUILT_SORT_DY, draw: () => drawBedQuilt(ctx, sp, state.quilt, under) });
+    list.push({ y: sp.y + QUILT_SORT_DY, draw: () => drawBedQuilt(ctx, sp, state.quilt, under, tn) });
   }
   const ov = state.couple?.overlay;
   if (ov && players.length === 2) {
@@ -524,7 +528,7 @@ export function renderWorld(
     }
   }
 
-  if (showPlayers && state.holding && state.me && state.partner && state.partner.online) {
+  if (showPlayers && !state.portrait && state.holding && state.me && state.partner && state.partner.online) {
     drawHands(ctx, tn, state.me, state.partner);
   }
   drawFxWorld(ctx);
@@ -563,7 +567,7 @@ export function renderWorld(
       ctx.globalCompositeOperation = 'lighter';
       if (S.night > 0.05) {
         ctx.globalAlpha = S.night * 0.85;
-        for (const l of World.lights) {
+        for (const l of lightsNear(cx, cy, vw, vh)) {
           const r = 48 * l.s;
           if (l.x + r < cx || l.x - r > cx + vw || l.y + r < cy || l.y - r > cy + vh) continue;
           ctx.drawImage(state.spr.glow, l.x - r, l.y - r, r * 2, r * 2);
@@ -587,7 +591,7 @@ export function renderWorld(
   } else if (!room) {
     // Layout-built interiors (the café, the homestay): firelight and lamps always glow.
     ctx.globalCompositeOperation = 'lighter';
-    for (const l of World.lights) {
+    for (const l of lightsNear(cx, cy, vw, vh)) {
       const r = 46 * l.s;
       if (l.x + r < cx || l.x - r > cx + vw || l.y + r < cy || l.y - r > cy + vh) continue;
       ctx.globalAlpha = 0.3 + Math.sin(tn / 90 + l.x) * 0.04 + Math.sin(tn / 37 + l.y) * 0.03;
@@ -613,8 +617,8 @@ export function renderWorld(
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (VIEW.vignette) ctx.drawImage(VIEW.vignette, 0, 0);
-  if (showPlayers) drawOverlays(ctx, tn, rx, ry, state);
-  if (showPlayers && state.me && state.nav) drawGuide(ctx, tn, rx, ry, state.me, state.nav);
+  if (showPlayers && !state.portrait) drawOverlays(ctx, tn, rx, ry, state);
+  if (showPlayers && !state.portrait && state.me && state.nav) drawGuide(ctx, tn, rx, ry, state.me, state.nav);
 }
 
 /**

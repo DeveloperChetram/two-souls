@@ -69,6 +69,7 @@ export interface CoupleActionDef {
   consent: boolean;
   /** Max distance (px) between the players the server accepts, with latency slack. */
   maxPartnerDist: number;
+  /** How long it lasts. Carry actions ignore it: they last until put down. */
   durationMs: number;
   /** Pose of the player who asked, and of the partner. */
   poses: { initiator: Pose; partner: Pose };
@@ -102,13 +103,16 @@ const CLOSE = MOVEMENT_CONSTANTS.NEAR_DIST + 48;
 export const COUPLE_REQUEST_TIMEOUT_MS = 15000;
 /** Max distance (px) of each player from the spot of a `place.anchors` action. */
 export const COUPLE_ANCHOR_REACH = 72;
-/**
- * Carry actions (arrange 'carry') survive the players being apart this long, e.g.
- * while walking through a door together.
- */
-export const COUPLE_CARRY_GRACE_MS = 2500;
 /** After a decline, the same player waits this long before asking again. */
 export const COUPLE_REQUEST_COOLDOWN_MS = 3000;
+/**
+ * Insisting: taps on a pending request that fill the effort bar (each push-back from
+ * the partner takes one away). Intimate actions take more effort, and only when the
+ * partner has allowed it in their own menu.
+ */
+export const COUPLE_INSIST_TAPS: Record<CoupleCategory, number> = { affection: 6, intimate: 12 };
+/** Taps closer together than this count once (per player). */
+export const COUPLE_INSIST_MIN_GAP_MS = 90;
 
 export const COUPLE_ACTIONS = [
   {
@@ -377,6 +381,33 @@ export const COUPLE_ACTIONS = [
       { at: 15800, fade: 'none', poses: { initiator: 'awake', partner: 'awake' } },
     ],
     text: { request: '{name} wants to spend the night with you 🕯️', started: 'A private night with {name} 🕯️' },
+  },
+  {
+    // Under the quilt together: the quilt rocks up and down, hearts rise; then a soft
+    // fade, and they cuddle. Nothing explicit is drawn.
+    id: 'bed_fun',
+    name: 'Fun',
+    icon: '💕',
+    category: 'intimate',
+    consent: true,
+    maxPartnerDist: CLOSE + 16,
+    durationMs: 16000,
+    poses: { initiator: 'bedfun', partner: 'bedfun' },
+    gap: 0,
+    fx: 'hearts',
+    sfx: 'heart',
+    stat: 'momentsShared',
+    arrange: 'seats',
+    overlay: 'quilt',
+    place: { anchors: ['bed'] },
+    scene: [
+      { at: 10500, fade: 'black', text: '💞' },
+      { at: 12300, fade: 'none', poses: { initiator: 'bedcuddle', partner: 'bedcuddle' } },
+    ],
+    text: {
+      request: '{name} wants to have some fun under the quilt 😘',
+      started: 'Having fun with {name} under the quilt 💕',
+    },
   },
 ] as const satisfies readonly CoupleActionDef[];
 

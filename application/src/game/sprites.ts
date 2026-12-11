@@ -1,4 +1,5 @@
 import { ell, hash2, lerp, mk, mulberry32, pxHeart } from './utils';
+import { MAP_WIDTH_TILES } from '@shared/constants';
 import {
   type FurnItem,
   MH,
@@ -765,6 +766,28 @@ function tileEdges(c: CanvasRenderingContext2D, x: number, y: number): void {
       if (e === T.GRASS) c.fillRect(X + 15 - (i % 2), Y + o, 1 + (i % 2), 1);
     }
   }
+  if (t === T.GRASS || t === T.PATH) {
+    // The snowline (Snowline Pass): snow drifts in ragged tongues onto grass and road.
+    const isS = (v: number) => v === T.SNOW || v === T.DEEPSNOW || v === T.SNOWPATH;
+    if (isS(n) || isS(s) || isS(w) || isS(e)) {
+      const k = (i: number) => hash2(x * 11 + i, y * 13 + i * 5);
+      for (let i = 0; i < 16; i++) {
+        const d = Math.round(k(i) * k(i + 7) * 7);
+        c.fillStyle = '#eef3f9';
+        if (isS(e)) c.fillRect(X + 16 - d, Y + i, d, 1);
+        if (isS(w)) c.fillRect(X, Y + i, Math.round(k(i + 30) * k(i + 9) * 7), 1);
+        if (isS(n)) c.fillRect(X + i, Y, 1, Math.round(k(i + 50) * k(i + 3) * 6));
+        if (isS(s)) c.fillRect(X + i, Y + 16 - d, 1, d);
+      }
+      // A few loose flakes further in.
+      c.fillStyle = '#f7fafd';
+      for (let i = 0; i < 5; i++) {
+        const fx = Math.floor(k(i + 70) * 14) + 1;
+        const fy = Math.floor(k(i + 90) * 14) + 1;
+        if ((isS(e) && fx > 7) || (isS(w) && fx < 9) || (isS(n) && fy < 9) || (isS(s) && fy > 7)) c.fillRect(X + fx, Y + fy, 1, 1);
+      }
+    }
+  }
   if (t === T.WOODFLOOR) {
     // Soft shadow along the walls.
     c.fillStyle = 'rgba(60,30,20,.22)';
@@ -1036,9 +1059,14 @@ function drawRoom(c: CanvasRenderingContext2D, R: RoomInstance): void {
 /** Water tiles that get depth shading (lake and river). */
 const isWet = (t: number): boolean => t === T.WATER || t === T.RIVER;
 
-export function buildGround(): HTMLCanvasElement {
-  const cv = mk(MW * TS, WH * TS);
-  const c = cv.getContext('2d')!;
+/** What painting the ground needs about the whole world: water depth (for shading) and lily pads. */
+export interface GroundData {
+  depth: Uint8Array;
+  lilies: ReadonlyArray<{ x: number; y: number; flower: boolean }>;
+}
+
+/** Water depth from the shore, and where lily pads float. Cheap: a byte per tile, no drawing. */
+export function groundData(): GroundData {
   const depth = new Uint8Array(MW * WH);
   const q: number[] = [];
   for (let y = 0; y < WH; y++) {
@@ -1078,8 +1106,7 @@ export function buildGround(): HTMLCanvasElement {
       }
     }
   }
-  for (let y = 0; y < WH; y++) for (let x = 0; x < MW; x++) tileBase(c, x, y, depth[y * MW + x]);
-  for (let y = 0; y < WH; y++) for (let x = 0; x < MW; x++) tileEdges(c, x, y);
+  const lilies: Array<{ x: number; y: number; flower: boolean }> = [];
   const r = mulberry32(5);
   for (let i = 0; i < 40; i++) {
     const x = 48 + Math.floor(r() * 28);
@@ -1087,20 +1114,43 @@ export function buildGround(): HTMLCanvasElement {
     if (tAt(x, y) !== T.WATER || depth[y * MW + x] < 2) continue;
     const px = x * TS + 4 + Math.floor(r() * 8);
     const py = y * TS + 4 + Math.floor(r() * 8);
-    ell(c, px, py, 4, 2, '#6fb26a');
-    c.fillStyle = '#76bfe3';
-    c.fillRect(px, py - 2, 1, 2);
-    if (r() < 0.4) {
-      c.fillStyle = '#ffb3c6';
-      c.fillRect(px - 1, py - 1, 2, 2);
-    }
+    lilies.push({ x: px, y: py, flower: r() < 0.4 });
   }
-  for (const R of World.rooms) drawRoom(c, R);
-  return cv;
+  return { depth, lilies };
 }
 
+/**
+ * Paints the ground of tiles [tx0, tx1) x [ty0, ty1) onto `c`, in world px (translate
+ * `c` first). Tiles one beyond each side are painted too, because edges (shore lines,
+ * bridge shadows...) spill a little into the next tile; `c`'s bounds cut off the rest.
+ */
+export function paintGround(c: CanvasRenderingContext2D, g: GroundData, tx0: number, ty0: number, tx1: number, ty1: number): void {
+  const x0 = Math.max(0, tx0 - 1);
+  const y0 = Math.max(0, ty0 - 1);
+  const x1 = Math.min(MW, tx1 + 1);
+  const y1 = Math.min(WH, ty1 + 1);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) tileBase(c, x, y, g.depth[y * MW + x]);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) tileEdges(c, x, y);
+  for (const l of g.lilies) {
+    if (l.x < x0 * TS || l.x >= x1 * TS || l.y < y0 * TS || l.y >= y1 * TS) continue;
+    ell(c, l.x, l.y, 4, 2, '#6fb26a');
+    c.fillStyle = '#76bfe3';
+    c.fillRect(l.x, l.y - 2, 1, 2);
+    if (l.flower) {
+      c.fillStyle = '#ffb3c6';
+      c.fillRect(l.x - 1, l.y - 1, 2, 2);
+    }
+  }
+  for (const R of World.rooms) {
+    if (R.rx + R.w < x0 || R.rx > x1 || R.ry + R.h < y0 || R.ry > y1) continue;
+    drawRoom(c, R);
+  }
+}
+
+/** The valley's hand-made minimap (only the valley: other maps get theirs from their tiles). */
 export function buildMinimap(): HTMLCanvasElement {
-  const cv = mk(MW * 2, MH * 2);
+  const VW = MAP_WIDTH_TILES;
+  const cv = mk(VW * 2, MH * 2);
   const c = cv.getContext('2d')!;
   const col: Record<number, string> = {
     [T.GRASS]: '#a8db8f',
@@ -1113,7 +1163,7 @@ export function buildMinimap(): HTMLCanvasElement {
     [T.BED]: '#e79ab3',
   };
   for (let y = 0; y < MH; y++) {
-    for (let x = 0; x < MW; x++) {
+    for (let x = 0; x < VW; x++) {
       c.fillStyle = col[tAt(x, y)] || '#2b1f2e';
       c.fillRect(x * 2, y * 2, 2, 2);
     }

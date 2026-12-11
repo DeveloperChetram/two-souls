@@ -687,6 +687,77 @@ function lantern(): HTMLCanvasElement {
   });
 }
 
+/**
+ * The Himachal welcome sign at the snowline: a carved deodar board under a little
+ * slate roof, painted with snowy peaks and a rising sun, hung with a marigold garland.
+ */
+function welcomeSign(): HTMLCanvasElement {
+  return mk(60, 46, (c) => {
+    ell(c, 30, 44, 26, 2, SHADOW);
+    // posts on stone footings
+    for (const x of [8, 49]) {
+      rect(c, '#7d7781', x - 2, 39, 7, 5);
+      rect(c, '#5c3d2c', x, 12, 3, 30);
+      rect(c, '#46302a', x + 2, 12, 1, 30);
+    }
+    // board with a carved frame
+    rect(c, '#5c3d2c', 4, 14, 52, 22);
+    rect(c, '#a5704c', 6, 16, 48, 18);
+    rect(c, '#8a5c40', 6, 33, 48, 1);
+    // painted scene: sky, sun, two snowy peaks
+    rect(c, '#9fd0ec', 9, 18, 42, 13);
+    ell(c, 40, 23, 3, 3, '#ffd36b');
+    const peak = (cx: number, base: number, hw: number, top: number, rock: string) => {
+      for (let y = top; y <= base; y++) {
+        const w = Math.round(((y - top) / (base - top)) * hw);
+        rect(c, rock, cx - w, y, w * 2 + 1, 1);
+        if (y < top + (base - top) * 0.45) rect(c, '#ffffff', cx - w, y, w * 2 + 1, 1);
+      }
+    };
+    peak(23, 30, 12, 19, '#7d8aa6');
+    peak(34, 30, 9, 22, '#6a7690');
+    rect(c, '#eef3f9', 9, 29, 42, 2);
+    // a tiny pink heart in the corner: Two Souls was here
+    pxHeart(c, 13, 22, '#ff9ebb');
+    // slate roof with snow
+    rect(c, '#5d6172', 1, 9, 58, 5);
+    rect(c, '#4a4e5e', 1, 13, 58, 1);
+    for (let x = 3; x < 58; x += 5) rect(c, '#6d7183', x, 10, 3, 2);
+    snowCap(c, 0, 6, 60, 4);
+    for (let x = 4; x < 58; x += 6) rect(c, '#dff1f8', x, 14, 1, 2 + (x % 4 === 0 ? 1 : 0));
+    // marigold garland along the bottom of the board
+    for (let i = 0; i < 13; i++) {
+      const t = i / 12;
+      const x = Math.round(6 + t * 48);
+      const y = Math.round(35 + Math.sin(t * Math.PI) * 3);
+      rect(c, i % 2 ? '#f39c34' : '#f5c542', x - 1, y, 3, 2);
+    }
+  });
+}
+
+/** Gate post at the snowline: carved deodar on a stone plinth, a slate cap and a brass lantern. */
+function gatePost(): HTMLCanvasElement {
+  return mk(16, 44, (c) => {
+    ell(c, 8, 42, 7, 2, SHADOW);
+    rect(c, '#8f8a93', 2, 34, 12, 8);
+    rect(c, '#7d7781', 2, 40, 12, 2);
+    rect(c, '#a7a19a', 3, 35, 4, 2);
+    rect(c, '#5c3d2c', 5, 10, 6, 25);
+    rect(c, '#46302a', 9, 10, 2, 25);
+    for (let y = 14; y < 34; y += 6) rect(c, '#7a5038', 5, y, 6, 1);
+    // slate cap
+    rect(c, '#5d6172', 1, 6, 14, 4);
+    rect(c, '#4a4e5e', 1, 9, 14, 1);
+    snowCap(c, 0, 3, 16, 4);
+    // brass lantern on a bracket
+    rect(c, '#3c3a44', 11, 14, 4, 1);
+    rect(c, '#3c3a44', 13, 15, 1, 2);
+    rect(c, '#b5893a', 11, 17, 5, 1);
+    rect(c, '#ffcf7a', 12, 18, 3, 4);
+    rect(c, '#b5893a', 11, 22, 5, 1);
+  });
+}
+
 /** Registers every `hp.*` sprite. Call once at boot, before the maps are built. */
 export function registerHimachalSprites(): void {
   [11, 23, 37].forEach((seed, i) => registerSprite(`hp.deodar.${i}`, { spr: deodar(seed), ox: 20, oy: 67 }));
@@ -720,5 +791,7 @@ export function registerHimachalSprites(): void {
   registerSprite('hp.sled', { spr: sled(), ox: 11, oy: 10 });
   registerSprite('hp.tubes', { spr: snowTubes(), ox: 13, oy: 20 });
   registerSprite('hp.lantern', { spr: lantern(), ox: 5, oy: 28 });
+  registerSprite('hp.welcome', { spr: welcomeSign(), ox: 30, oy: 43 });
+  registerSprite('hp.gatepost', { spr: gatePost(), ox: 8, oy: 41 });
   registerHimachalInteriorSprites();
 }

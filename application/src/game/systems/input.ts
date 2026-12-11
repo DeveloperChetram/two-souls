@@ -39,6 +39,12 @@ export interface InputCommands {
   throwSnowball(): void;
   /** Number keys 1..9, 0 = emote slot 0..9. */
   emoteSlot(slot: number): void;
+  /** Q or Tab: open / close the action wheel (hold and release to pick, components/ActionWheel.tsx). */
+  toggleWheel(): void;
+  /** Tab: insist while our request waits, push back while being insisted on; else the wheel. */
+  tabKey(): void;
+  /** X: stop the running couple moment, or take back our request. */
+  cancelAction(): void;
   reconnect(): void;
 }
 
@@ -50,6 +56,8 @@ const KEY_COMMANDS: Record<string, (c: InputCommands) => void> = {
   m: (c) => c.toggleMap(),
   p: (c) => c.takePhoto(),
   f: (c) => c.throwSnowball(),
+  q: (c) => c.toggleWheel(),
+  x: (c) => c.cancelAction(),
 };
 
 export class KeyboardInput {
@@ -102,6 +110,12 @@ export class KeyboardInput {
     if (k === 'Escape') {
       e.preventDefault();
       c.back();
+      return;
+    }
+    if (k === 'Tab' && !c.isMenuOpen()) {
+      // Tab opens the action wheel, as in many games (not focus hopping round the HUD).
+      e.preventDefault();
+      if (!e.repeat) c.tabKey();
       return;
     }
     if (c.isMapOpen() && lk === 'm') {

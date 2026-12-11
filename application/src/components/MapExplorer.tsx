@@ -1,29 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gameEngine } from '../game/engine';
 import {
+  atlasBounds,
   clampView,
   drawExplorer,
   type ExplorerLayers,
   type ExplorerMarker,
   explorerLabels,
   explorerMarkers,
+  explorerRoutes,
   type ExplorerSpace,
   type ExplorerView,
+  fitZoom,
   MARKER_ICONS,
   markerAt,
+  playerOnAtlas,
+  sameLand,
+  spaceAtAtlas,
+  spaceAtWorld,
   toWorld,
   zoomLimits,
 } from '../game/features/map-explorer';
 import type { MarkerIcon } from '../game/world';
 
+/** Short moves glide; long ones (to another place) pull back, travel, then settle in. */
+const FLY_MS = 380;
+const FAR_FLY_MS = 820;
+
 /**
- * Map explorer (M): a scrollable, zoomable view of the whole world inside a popup.
- * Drag or swipe to move, wheel or pinch to zoom. Picking a place shows its name and
- * distance, and can point a guide arrow at it; it never moves the player.
+ * Map explorer (M): every place on one canvas, the valley in the middle and the others
+ * around it. Drag or swipe to move anywhere, wheel or pinch to zoom; the tabs glide to a
+ * place. Picking a marker shows its name and distance, and can point a guide arrow at
+ * it; it never moves the player.
  */
 export function MapExplorer() {
   const data = useMemo(() => gameEngine.explorerData(), []);
-  const [space, setSpace] = useState<ExplorerSpace | null>(data?.current ?? null);
+  const spaces = useMemo(() => data?.spaces ?? [], [data]);
+  const bounds = useMemo(() => (spaces.length ? atlasBounds(spaces) : null), [spaces]);
+  const [focus, setFocus] = useState<string | null>(data?.current.key ?? null);
   const [layers, setLayers] = useState<ExplorerLayers>({ labels: true, markers: true, fog: true });
   const [selected, setSelected] = useState<ExplorerMarker | null>(null);
   const [query, setQuery] = useState('');
@@ -36,46 +50,59 @@ export function MapExplorer() {
   const sizeRef = useRef({ w: 0, h: 0 });
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ moved: number; pinch?: { d: number; z: number } }>({ moved: 0 });
-  const anim = useRef<{ from: ExplorerView; to: ExplorerView; t0: number } | null>(null);
+  const anim = useRef<{ from: ExplorerView; to: ExplorerView; t0: number; ms: number; zOut: number | null } | null>(
+    null,
+  );
+  const focusRef = useRef(focus);
 
-  const markers = useMemo(() => (space ? explorerMarkers(space) : []), [space]);
-  const labels = useMemo(() => (space ? explorerLabels(space) : []), [space]);
+  const markers = useMemo(() => spaces.flatMap(explorerMarkers), [spaces]);
+  const labels = useMemo(() => spaces.flatMap(explorerLabels), [spaces]);
+  const routes = useMemo(() => explorerRoutes(spaces), [spaces]);
 
   const setView = useCallback(
     (v: ExplorerView) => {
-      if (!space) return;
+      if (!bounds) return;
       const { w, h } = sizeRef.current;
-      viewRef.current = clampView(v, space, w, h);
+      viewRef.current = clampView(v, bounds, w, h);
     },
-    [space],
+    [bounds],
   );
 
   const flyTo = useCallback(
     (x: number, y: number, z?: number) => {
       const from = viewRef.current;
-      if (!from || !space) return;
+      if (!from || !bounds) return;
       const { w, h } = sizeRef.current;
-      anim.current = { from, to: clampView({ cx: x, cy: y, z: z ?? from.z }, space, w, h), t0: performance.now() };
+      const to = clampView({ cx: x, cy: y, z: z ?? from.z }, bounds, w, h);
+      // Further than a screen away: zoom out on the way so the journey reads as one move.
+      const far = Math.hypot(to.cx - from.cx, to.cy - from.cy) * Math.min(from.z, to.z) > Math.max(w, h);
+      const zOut = far ? Math.max(zoomLimits(bounds, w, h)[0], Math.min(from.z, to.z) * 0.4) : null;
+      anim.current = { from, to, t0: performance.now(), ms: far ? FAR_FLY_MS : FLY_MS, zOut };
     },
-    [space],
+    [bounds],
   );
 
-  /** Centre on the player (or the middle of the space when they are elsewhere). */
+  const showSpace = useCallback(
+    (s: ExplorerSpace) => {
+      const { w, h } = sizeRef.current;
+      flyTo(s.ax + s.w / 2, s.ay + s.h / 2, fitZoom(s, w, h));
+    },
+    [flyTo],
+  );
+
+  /** Centre on the player (or on the place they are in). */
   const recenter = useCallback(() => {
-    if (!space) return;
     const { me } = gameEngine.explorerLive();
-    const { w, h } = sizeRef.current;
-    const z = Math.max(zoomLimits(space, w, h)[0], 0.9);
-    const inside = me && me.x >= space.x && me.y >= space.y && me.x < space.x + space.w && me.y < space.y + space.h;
-    if (inside) flyTo(me.x, me.y, z);
-    else flyTo(space.x + space.w / 2, space.y + space.h / 2, zoomLimits(space, w, h)[0]);
-  }, [flyTo, space]);
+    const at = me ? playerOnAtlas(spaces, me) : null;
+    if (at) flyTo(at[0], at[1], Math.max(viewRef.current?.z ?? 0, 0.9));
+    else if (data) showSpace(data.current);
+  }, [data, flyTo, showSpace, spaces]);
 
   // Canvas size follows its frame (and the device pixel ratio).
   useEffect(() => {
     const wrap = wrapRef.current;
     const canvas = canvasRef.current;
-    if (!wrap || !canvas || !space) return;
+    if (!wrap || !canvas || !data) return;
     const fit = () => {
       const r = wrap.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -86,9 +113,10 @@ export function MapExplorer() {
       canvas.style.height = `${r.height}px`;
       if (!viewRef.current) {
         const { me } = gameEngine.explorerLive();
-        const z = Math.max(zoomLimits(space, r.width, r.height)[0], 0.9);
-        const inside = me && me.x >= space.x && me.y >= space.y && me.x < space.x + space.w && me.y < space.y + space.h;
-        setView(inside ? { cx: me.x, cy: me.y, z } : { cx: space.x + space.w / 2, cy: space.y + space.h / 2, z: 0 });
+        const at = me ? playerOnAtlas(spaces, me) : null;
+        const s = data.current;
+        if (at) setView({ cx: at[0], cy: at[1], z: Math.max(fitZoom(s, r.width, r.height), 0.9) });
+        else setView({ cx: s.ax + s.w / 2, cy: s.ay + s.h / 2, z: fitZoom(s, r.width, r.height) });
       } else {
         setView(viewRef.current);
       }
@@ -97,31 +125,39 @@ export function MapExplorer() {
     const ro = new ResizeObserver(fit);
     ro.observe(wrap);
     return () => ro.disconnect();
-  }, [space, setView]);
+  }, [data, spaces, setView]);
 
   // Draw loop (only while open).
   useEffect(() => {
-    if (!data || !space) return;
+    if (!data) return;
     let raf = 0;
     const tick = (tn: number) => {
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (canvas && ctx && viewRef.current) {
         if (anim.current) {
-          const { from, to, t0 } = anim.current;
-          const k = Math.min(1, (tn - t0) / 380);
-          const e = 1 - Math.pow(1 - k, 3);
-          viewRef.current = {
-            cx: from.cx + (to.cx - from.cx) * e,
-            cy: from.cy + (to.cy - from.cy) * e,
-            z: from.z + (to.z - from.z) * e,
-          };
+          const { from, to, t0, ms, zOut } = anim.current;
+          const k = Math.min(1, (tn - t0) / ms);
+          const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+          let z = from.z + (to.z - from.z) * e;
+          if (zOut !== null) {
+            // dip towards zOut in the middle of the journey
+            const dip = Math.sin(Math.PI * e);
+            z = z * (1 - dip) + Math.min(z, zOut) * dip;
+          }
+          viewRef.current = { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, z };
           if (k >= 1) anim.current = null;
+        }
+        const v = viewRef.current;
+        const key = spaceAtAtlas(spaces, v.cx, v.cy).key;
+        if (key !== focusRef.current) {
+          focusRef.current = key;
+          setFocus(key);
         }
         const { w, h } = sizeRef.current;
         const dpr = canvas.width / Math.max(1, w);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawExplorer(ctx, w, h, viewRef.current, space, data.ground, markers, labels, layers, {
+        drawExplorer(ctx, w, h, v, spaces, markers, labels, routes, layers, {
           ...gameEngine.explorerLive(),
           selected,
         }, tn);
@@ -130,7 +166,7 @@ export function MapExplorer() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [data, space, markers, labels, layers, selected]);
+  }, [data, spaces, markers, labels, routes, layers, selected]);
 
   // Close with Escape (the game's own key handling is paused while the map is open).
   useEffect(() => {
@@ -145,7 +181,8 @@ export function MapExplorer() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  if (!data || !space) return null;
+  if (!data || !bounds) return null;
+  const space = spaces.find((s) => s.key === focus) ?? data.current;
 
   const local = (e: { clientX: number; clientY: number }): [number, number] => {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -160,9 +197,9 @@ export function MapExplorer() {
     const px = sx ?? w / 2;
     const py = sy ?? h / 2;
     const [wx, wy] = toWorld(v, w, h, px, py);
-    const [zMin, zMax] = zoomLimits(space, w, h);
+    const [zMin, zMax] = zoomLimits(bounds, w, h);
     const z = Math.min(zMax, Math.max(zMin, v.z * factor));
-    // keep the world point under the cursor fixed
+    // keep the point under the cursor fixed
     setView({ z, cx: wx - (px - w / 2) / z, cy: wy - (py - h / 2) / z });
   };
 
@@ -211,39 +248,36 @@ export function MapExplorer() {
 
   const onWheel = (e: React.WheelEvent) => {
     const [sx, sy] = local(e);
+    // A trackpad's two-finger scroll moves the map; pinching (ctrl + wheel) and mouse wheels zoom.
+    if (!e.ctrlKey && e.deltaMode === 0 && Math.abs(e.deltaX) > 0) {
+      const v = viewRef.current;
+      if (!v) return;
+      anim.current = null;
+      setView({ ...v, cx: v.cx + e.deltaX / v.z, cy: v.cy + e.deltaY / v.z });
+      return;
+    }
     zoomAt(Math.exp(-e.deltaY * 0.0015), sx, sy);
   };
 
   const live = gameEngine.explorerLive();
-  const distance = (m: { x: number; y: number }) => {
+  const distance = (m: ExplorerMarker) => {
     const me = live.me;
     if (!me) return null;
-    const inside = me.x >= space.x && me.y >= space.y && me.x < space.x + space.w && me.y < space.y + space.h;
-    return inside ? Math.round(Math.hypot(m.x - me.x, m.y - me.y) / 16) : null;
+    const mine = spaceAtWorld(spaces, me.x, me.y);
+    return mine && sameLand(spaces, mine.key, m.space) ? Math.round(Math.hypot(m.x - me.x, m.y - me.y) / 16) : null;
   };
 
   const results = query.trim()
-    ? data.spaces.flatMap((s) =>
-        explorerMarkers(s)
-          .filter((m) => m.name.toLowerCase().includes(query.trim().toLowerCase()))
-          .map((m) => ({ s, m })),
-      ).slice(0, 8)
+    ? markers.filter((m) => m.name.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 8)
     : [];
 
-  const pick = (s: ExplorerSpace, m: ExplorerMarker) => {
+  const pick = (m: ExplorerMarker) => {
     setQuery('');
-    if (s.key !== space.key) {
-      viewRef.current = null;
-      setSpace(s);
-      // the new space's view is set when its canvas fits; then fly to the marker
-      requestAnimationFrame(() => requestAnimationFrame(() => flyTo(m.x, m.y, 1.4)));
-    } else {
-      flyTo(m.x, m.y, Math.max(viewRef.current?.z ?? 1, 1.2));
-    }
+    flyTo(m.ax, m.ay, Math.max(viewRef.current?.z ?? 1, 1.2));
     setSelected(m);
   };
 
-  const usedIcons = Array.from(new Set(markers.map((m) => m.icon))) as MarkerIcon[];
+  const usedIcons = Array.from(new Set(markers.filter((m) => m.space === space.key).map((m) => m.icon))) as MarkerIcon[];
   const navOn = Boolean(live.nav && selected && live.nav.x === selected.x && live.nav.y === selected.y);
   const dist = selected ? distance(selected) : null;
 
@@ -268,21 +302,16 @@ export function MapExplorer() {
         </header>
 
         <div className="mx-bar">
-          {data.spaces.length > 1 && (
+          {spaces.length > 1 && (
             <div className="mx-tabs" role="tablist">
-              {data.spaces.map((s) => (
+              {spaces.map((s) => (
                 <button
                   key={s.key}
                   type="button"
                   role="tab"
                   aria-selected={s.key === space.key}
                   className={s.key === space.key ? 'on' : ''}
-                  onClick={() => {
-                    if (s.key === space.key) return;
-                    viewRef.current = null;
-                    setSelected(null);
-                    setSpace(s);
-                  }}
+                  onClick={() => showSpace(s)}
                 >
                   {s.name}
                 </button>
@@ -301,18 +330,18 @@ export function MapExplorer() {
                   setQuery('');
                   (e.target as HTMLInputElement).blur();
                 } else if (e.key === 'Enter' && results[0]) {
-                  pick(results[0].s, results[0].m);
+                  pick(results[0]);
                   (e.target as HTMLInputElement).blur();
                 }
               }}
             />
             {results.length > 0 && (
               <ul className="mx-results">
-                {results.map(({ s, m }) => (
-                  <li key={`${s.key}-${m.id}`}>
-                    <button type="button" onClick={() => pick(s, m)}>
+                {results.map((m) => (
+                  <li key={`${m.space}-${m.id}`}>
+                    <button type="button" onClick={() => pick(m)}>
                       <span>{MARKER_ICONS[m.icon].emoji}</span> {m.name}
-                      {s.key !== space.key && <small> · {s.name}</small>}
+                      {m.space !== space.key && <small> · {spaces.find((s) => s.key === m.space)?.name}</small>}
                     </button>
                   </li>
                 ))}
@@ -425,7 +454,7 @@ export function MapExplorer() {
             </div>
           )}
         </div>
-        <p className="mx-hint">Drag to move · scroll or pinch to zoom · tap a marker for details</p>
+        <p className="mx-hint">Drag to move between places · scroll or pinch to zoom · tap a marker for details</p>
       </div>
     </div>
   );

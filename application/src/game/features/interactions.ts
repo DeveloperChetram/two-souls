@@ -9,6 +9,8 @@ import {
   type BenchObj,
   FLOWER_KINDS,
   type Interactable,
+  interactablesNear,
+  rectDist,
   T,
   tAt,
   TS,
@@ -168,10 +170,10 @@ export function nearestInteractable(ctx: GameContext): Interactable | null {
       best = it;
     }
   };
-  for (const it of World.interact) {
+  for (const it of interactablesNear(p.x, p.y)) {
     if (mapIdAt(it.x, it.y) !== mapId) continue;
     if (it.maxAbove !== undefined && p.y < it.y - it.maxAbove) continue;
-    consider(it, Math.hypot(it.x - p.x, it.y - p.y), it.r || 20);
+    consider(it, it.zone ? rectDist(it.zone, p.x, p.y) : Math.hypot(it.x - p.x, it.y - p.y), it.r || 20);
   }
   if (MAP_BY_ID[mapId].kind === 'outdoor') {
     for (const f of World.flowers) {

@@ -2,11 +2,11 @@ import { type CoupleAnchor, MAP_BY_ID, MAPS } from '@shared/content';
 import { sprite } from '../assets/loader';
 import {
   addCollider,
+  addCoupleSpot,
   addInteract,
   addObj,
   addPortal,
   type BenchObj,
-  type CoupleSpot,
   setT,
   SOLID,
   T,
@@ -100,8 +100,32 @@ function toWorld(layout: MapLayout, [tx, ty]: TilePoint): { x: number; y: number
   return { x: Math.round((m.origin.x + tx) * TS), y: Math.round((m.origin.y + ty) * TS) };
 }
 
+/**
+ * Removes the objects (and their colliders) standing in some tiles of an already built
+ * map. Flowers and hearts stay: they are synced by index, so they never move or vanish.
+ */
+function clearTiles(layout: MapLayout, [tx, ty, tw, th]: readonly [number, number, number, number]): void {
+  const a = toWorld(layout, [tx, ty]);
+  const b = toWorld(layout, [tx + tw, ty + th]);
+  const inRect = (x: number, y: number) => x >= a.x && x < b.x && y >= a.y && y < b.y;
+  const gone = new Set(World.objects.filter((o) => inRect(o.x, o.y)));
+  if (!gone.size) return;
+  const cols = new Set([...gone].map((o) => o.col).filter(Boolean));
+  World.objects.splice(0, World.objects.length, ...World.objects.filter((o) => !gone.has(o)));
+  World.trees.splice(0, World.trees.length, ...World.trees.filter((o) => !gone.has(o)));
+  for (const [k, list] of World.grid) World.grid.set(k, list.filter((c) => !cols.has(c)));
+}
+
 function buildLayout(layout: MapLayout): void {
   const m = MAP_BY_ID[layout.map];
+  for (const r of layout.clear ?? []) clearTiles(layout, r);
+  if (layout.paint) {
+    const ids = tileIds();
+    for (const { rect, tile } of layout.paint) {
+      const [x, y, w, h] = rect;
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) setT(m.origin.x + x + i, m.origin.y + y + j, ids[tile]);
+    }
+  }
   if (layout.tiles) {
     const { legend, rows } = layout.tiles;
     const ids = tileIds();
@@ -130,14 +154,16 @@ function buildLayout(layout: MapLayout): void {
 
   for (const spot of layout.spots ?? []) {
     const { x, y } = toWorld(layout, spot.at);
-    addInteract({ type: 'spot', x, y, r: spot.r ?? 22, label: spot.label, say: spot.say, duo: spot.duo });
+    // At least 20 px: smaller prompts (a milestone, a signpost) were easy to miss. The
+    // nearest prompt still wins where two are close.
+    addInteract({ type: 'spot', x, y, r: Math.max(20, spot.r ?? 22), label: spot.label, say: spot.say, duo: spot.duo });
   }
 
   for (const mk of layout.markers ?? []) {
     World.markers.push({ ...toWorld(layout, mk.at), icon: mk.icon, name: mk.name });
   }
 
-  for (const sp of layout.coupleSpots ?? []) addSpot({ kind: sp.kind, ...toWorld(layout, sp.at) });
+  for (const sp of layout.coupleSpots ?? []) addCoupleSpot({ kind: sp.kind, ...toWorld(layout, sp.at) });
 
   for (const sm of layout.snowmen ?? []) {
     if (World.snowmanSites.some((s) => s.id === sm.id)) {
@@ -163,26 +189,19 @@ function addLayoutObject(layout: MapLayout, o: LayoutObject): void {
   const obj = addObj({ k: o.sprite, x, y, ox: s.ox, oy: s.oy, spr: s.spr });
   if (o.ground) obj.layer = 'ground';
   const spot = SPOT_SPRITES[o.sprite];
-  if (spot) addSpot({ kind: spot.kind, x, y: y + spot.dy });
+  if (spot) {
+    // A bed's footprint is its solid area: next to any side of it is "at the bed".
+    const foot =
+      spot.kind === 'bed' && Array.isArray(o.solid)
+        ? { x: x + o.solid[0], y: y + o.solid[1], w: o.solid[2], h: o.solid[3] }
+        : undefined;
+    addCoupleSpot({ kind: spot.kind, x, y: y + spot.dy, foot });
+  }
   if (o.light) World.lights.push({ x, y: y - o.light.dy, s: o.light.s ?? 1 });
   if (o.solid) {
     const [dx, dy, w, h] = o.solid === true ? [-5, -4, 10, 4] : o.solid;
     addCollider({ x: x + dx, y: y + dy, w, h });
   }
-}
-
-/** Where to stand to use a spot alone with E, and what it says. */
-const SEAT_USE: Partial<Record<CoupleAnchor, { dy: number; r: number; label: string }>> = {
-  bed: { dy: 40, r: 24, label: 'Lie down 💤' },
-  table: { dy: 8, r: 26, label: 'Sit on a cushion' },
-  hearth: { dy: 14, r: 22, label: 'Warm up by the fire 🔥' },
-};
-
-/** Registers a couple spot, and the E-interaction to use it alone (lie down, sit...). */
-function addSpot(spot: CoupleSpot): void {
-  World.spots.push(spot);
-  const use = SEAT_USE[spot.kind];
-  if (use) addInteract({ type: 'seat', spot, x: spot.x, y: spot.y + use.dy, r: use.r, label: use.label });
 }
 
 function linkPortals(layout: MapLayout): void {
@@ -232,6 +251,9 @@ export function validateLayout(layout: MapLayout): void {
     ...(layout.snowmen ?? []).map((sm) => [`snowman ${sm.id}`, sm.at] as [string, TilePoint]),
     ...(layout.uses ?? []).map((u) => [`use ${u.kind}`, u.at] as [string, TilePoint]),
   ];
+  for (const [x, y, w, h] of [...(layout.clear ?? []), ...(layout.paint ?? []).map((p) => p.rect)]) {
+    if (!inside([x, y]) || !inside([x + w, y + h])) throw new Error(`${where}: rect ${x},${y},${w},${h} is outside the map`);
+  }
   for (const [what, at] of points) {
     if (!inside(at)) throw new Error(`${where}: ${what} at ${at.join(',')} is outside the ${m.w}x${m.h} map`);
   }

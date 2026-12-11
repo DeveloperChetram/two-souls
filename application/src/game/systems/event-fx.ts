@@ -78,11 +78,23 @@ function driftField(
 
 const anywhere = (v: FxView) => ({ x: v.x + rand(0, v.w), y: v.y + rand(0, v.h) });
 
+/**
+ * Where snow falls, when it comes from the weather of snowy maps rather than an
+ * event: only over those maps, so from a map next to one you see it snowing ahead.
+ * Null: everywhere in view.
+ */
+let snowWhere: ((x: number, y: number) => boolean) | null = null;
+export function setSnowArea(where: ((x: number, y: number) => boolean) | null): void {
+  snowWhere = where;
+}
+
 const snow = driftField(
   90,
   (v) => ({ ...anywhere(v), vx: rand(-3, 3), vy: rand(10, 22), ph: rand(0, 6), size: rand(1, 2.4), col: '#ffffff' }),
   6,
   (ctx, p) => {
+    // Each flake tests a point a little to its side, so the edge of the snowfall is ragged, not a line.
+    if (snowWhere && !snowWhere(p.x + (p.ph - 3) * 6, p.y + 10)) return;
     ctx.globalAlpha = 0.85;
     ctx.fillStyle = p.col;
     const sz = Math.round(p.size);

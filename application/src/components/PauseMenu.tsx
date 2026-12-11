@@ -141,6 +141,18 @@ export function PauseMenu({ snap }: PauseMenuProps) {
             Tender moments: {snap.couple.intimateEnabled ? 'On' : 'Off'}
           </button>
 
+          {snap.couple.intimateEnabled && (
+            <button
+              type="button"
+              className="btn"
+              id="mInsist"
+              title={`When on, ${snap.partnerName || 'your partner'} can keep tapping to win you over for tender moments too (you can still push back or say no)`}
+              onClick={() => gameEngine.toggleInsistIntimate()}
+            >
+              Let {snap.partnerName || 'partner'} insist on tender moments: {snap.couple.insistIntimate ? 'On' : 'Off'}
+            </button>
+          )}
+
           <button
             type="button"
             className="btn"

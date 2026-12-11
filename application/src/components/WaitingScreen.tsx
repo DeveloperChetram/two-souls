@@ -39,14 +39,14 @@ export function WaitingScreen({ myRole, roomCode, inviteUrl }: WaitingScreenProp
           {myRole === 'male' ? 'Her (Female)' : 'Him (Male)'} and enter this room code:
         </p>
         <div className="code" id="waitRoom">
-          {roomCode}
+          {roomCode.toUpperCase()}
         </div>
         <div className="two">
           <button
             type="button"
             className="btn"
             id="copyCode"
-            onClick={() => copyText(roomCode, 'code')}
+            onClick={() => copyText(roomCode.toUpperCase(), 'code')}
           >
             {copiedCode ? 'Copied ✓' : 'Copy code'}
           </button>

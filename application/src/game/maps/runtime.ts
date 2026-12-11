@@ -1,17 +1,37 @@
-import { MAP_BY_ID, type MapId, mapIdAt, sameSpace, spaceOf, spaceRect, spaceTiles } from '@shared/content';
+import {
+  areaOf,
+  areaTiles,
+  MAP_BY_ID,
+  type MapId,
+  mapIdAt,
+  mapRect,
+  mapsInSpace,
+  neighboursOf,
+} from '@shared/content';
 import type { Player } from '../player';
 import { mk } from '../utils';
 import { type Portal, roomOf, T, tAt, TS, World } from '../world';
 
 /**
  * Camera limits [x0, y0, x1, y1] in px for a map. Interiors frame the room itself;
- * region maps let the camera roam the whole region, so crossing an edge never jolts it.
+ * outdoors the camera may also look across the edges into the maps joined to this one,
+ * so walking from one map into the next never jolts it.
  */
 export function cameraBounds(mapId: MapId): [number, number, number, number] {
   const R = roomOf(mapId);
   if (R) return [R.rx * TS - TS, R.ry * TS - TS, (R.rx + R.w + 1) * TS, (R.ry + R.h + 1) * TS];
-  const r = spaceRect(mapId);
-  return [r.x, r.y, r.x + r.w, r.y + r.h];
+  const rects = [MAP_BY_ID[mapId], ...neighboursOf(mapId)].map(mapRect);
+  return [
+    Math.min(...rects.map((r) => r.x)),
+    Math.min(...rects.map((r) => r.y)),
+    Math.max(...rects.map((r) => r.x + r.w)),
+    Math.max(...rects.map((r) => r.y + r.h)),
+  ];
+}
+
+/** What is really there in a map's space: the rectangles of its maps (px), to clip drawing to. */
+export function spaceRects(mapId: MapId): Array<{ x: number; y: number; w: number; h: number }> {
+  return mapsInSpace(mapId).map(mapRect);
 }
 
 /** A portal the player just walked into (facing its direction), if any. */
@@ -33,23 +53,23 @@ export function portalBetween(onMap: MapId, toMap: MapId): Portal | null {
   return null;
 }
 
-/** What a minimap shows: one outdoor space (a map, or a whole region). */
+/** What a minimap shows: one outdoor area (a map, or a whole region). */
 export interface MinimapView {
-  /** Space id (region or map id). */
+  /** Area id (region or map id). */
   key: string;
   /** A map of that space. */
   mapId: MapId;
-  /** The space's bounding box in tiles. */
+  /** The area's bounding box in tiles. */
   tiles: { x: number; y: number; w: number; h: number };
 }
 
 function viewOf(mapId: MapId): MinimapView {
-  return { key: spaceOf(mapId), mapId, tiles: spaceTiles(mapId) };
+  return { key: areaOf(mapId), mapId, tiles: areaTiles(mapId) };
 }
 
 /**
- * The outdoor space shown on the minimap while on `mapId`: its own space, or for an
- * interior the space its entrance is in.
+ * The outdoor area shown on the minimap while on `mapId`: its own area, or for an
+ * interior the area its entrance is in.
  */
 export function minimapViewFor(mapId: MapId): MinimapView {
   const m = MAP_BY_ID[mapId];
@@ -66,9 +86,9 @@ export function minimapViewFor(mapId: MapId): MinimapView {
 /** Where a player shows on a minimap: their position, or the way in to where they are. */
 export function minimapPosition(p: Player, view: MinimapView): { x: number; y: number } | null {
   const at = p.mapId;
-  if (sameSpace(at, view.mapId)) return p;
+  if (areaOf(at) === view.key) return p;
   for (const portal of World.portals) {
-    if (sameSpace(mapIdAt(portal.x, portal.y), view.mapId) && mapIdAt(portal.to.x, portal.to.y) === at) return portal;
+    if (areaOf(mapIdAt(portal.x, portal.y)) === view.key && mapIdAt(portal.to.x, portal.to.y) === at) return portal;
   }
   return null;
 }

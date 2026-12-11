@@ -3,7 +3,8 @@ import { randomBytes } from 'crypto';
 import {
   COUPLE_ACTION_BY_ID,
   COUPLE_ANCHOR_REACH,
-  COUPLE_CARRY_GRACE_MS,
+  COUPLE_INSIST_MIN_GAP_MS,
+  COUPLE_INSIST_TAPS,
   COUPLE_REQUEST_COOLDOWN_MS,
   COUPLE_REQUEST_TIMEOUT_MS,
   type CoupleActionDef,
@@ -100,8 +101,10 @@ export class CoupleActionManager {
       expiresAt: Date.now() + COUPLE_REQUEST_TIMEOUT_MS,
       timer,
       at,
+      effort: 0,
+      lastTap: {},
     };
-    const out = { id, action, expiresIn: COUPLE_REQUEST_TIMEOUT_MS };
+    const out = { id, action, expiresIn: COUPLE_REQUEST_TIMEOUT_MS, insist: canInsist(def, partner) };
     // Echo to the requester (from = own role) so it learns the id; the partner gets the prompt.
     this.deps.send(client, WS_EVENTS.COUPLE_REQUEST, out, room.roomCode, role);
     this.deps.send(partner, WS_EVENTS.COUPLE_REQUEST, out, room.roomCode, role);
@@ -135,6 +138,69 @@ export class CoupleActionManager {
     this.start(room, def, pending.from, pending.id, pending.at);
   }
 
+  /**
+   * COUPLE_EFFORT: insisting on a pending request. Each tap from the one who asked
+   * fills the bar a step, each push-back from the partner empties it a step; full,
+   * the action starts. The partner can still say no at any time (COUPLE_RESPONSE).
+   */
+  effort(client: ActiveClient, data: Record<string, unknown>): void {
+    const ctx = this.context(client);
+    if (!ctx) return;
+    const { room, partner } = ctx;
+    const pending = room.couple.pending;
+    if (!pending || pending.id !== data.id || !partner) return;
+    const def = COUPLE_ACTION_BY_ID[pending.action];
+    const asker = pending.from === client.role;
+    if (data.push !== (asker ? 1 : -1)) return;
+    // Intimate: only if the partner (the one asked) allowed it.
+    if (asker && !canInsist(def, partner)) return;
+    const t = Date.now();
+    const role = client.role!;
+    if (t - (pending.lastTap[role] ?? -Infinity) < COUPLE_INSIST_MIN_GAP_MS) return;
+    pending.lastTap[role] = t;
+    const step = 1 / COUPLE_INSIST_TAPS[def.category];
+    pending.effort = Math.min(1, Math.max(0, pending.effort + (asker ? step : -step)));
+    if (asker) {
+      // Insisting keeps the request open.
+      clearTimeout(pending.timer);
+      pending.timer = setTimeout(() => this.expire(room, pending.id), COUPLE_REQUEST_TIMEOUT_MS);
+      pending.timer.unref?.();
+      pending.expiresAt = t + COUPLE_REQUEST_TIMEOUT_MS;
+    }
+    const full = pending.effort >= 1 - 1e-9;
+    this.toBoth(room, WS_EVENTS.COUPLE_EFFORT, {
+      id: pending.id,
+      effort: full ? 1 : Math.round(pending.effort * 1000) / 1000,
+      expiresIn: Math.max(0, pending.expiresAt - t),
+    });
+    if (!full) return;
+    clearTimeout(pending.timer);
+    room.couple.pending = null;
+    const declined = (reason: CoupleDeclineReason) =>
+      this.toBoth(room, WS_EVENTS.COUPLE_DECLINED, { id: pending.id, action: def.id, reason });
+    if (this.deps.roomMemory.distanceBetween(client, partner) > def.maxPartnerDist) return declined('too_far');
+    if (!placeOk(def, client, pending.at) || !placeOk(def, partner, pending.at)) return declined('wrong_place');
+    this.start(room, def, pending.from, pending.id, pending.at, true);
+  }
+
+  /** COUPLE_PREFS: what the player allows their partner to insist on. */
+  prefs(client: ActiveClient, data: Record<string, unknown>): void {
+    client.insistIntimate = data.insistIntimate === true;
+    // Tell the partner's pending request whether insisting is possible now.
+    const ctx = this.context(client);
+    const pending = ctx?.room.couple.pending;
+    if (!ctx || !pending || pending.from === client.role) return;
+    const asker = ctx.partner;
+    if (asker) {
+      this.deps.send(
+        asker,
+        WS_EVENTS.COUPLE_EFFORT,
+        { id: pending.id, effort: pending.effort, insist: canInsist(COUPLE_ACTION_BY_ID[pending.action], client) },
+        ctx.room.roomCode,
+      );
+    }
+  }
+
   /** COUPLE_CANCEL from either player: withdraw own request, or stop the running action. */
   cancel(client: ActiveClient): void {
     const ctx = this.context(client);
@@ -160,17 +226,12 @@ export class CoupleActionManager {
     if (!ctx?.room.couple.active) return;
     const active = ctx.room.couple.active;
     const def = COUPLE_ACTION_BY_ID[active.action];
+    // Carrying: the partner is held until put down (✕) or they step down (by moving),
+    // however far the carrier walks; the rider's own updates can lag (a door, a tab in
+    // the background), so distance never ends it.
+    if (def.arrange === 'carry') return;
     const dist = ctx.partner ? this.deps.roomMemory.distanceBetween(client, ctx.partner) : Infinity;
-    if (dist <= def.maxPartnerDist + APART_SLACK) {
-      active.apartSince = undefined;
-      return;
-    }
-    // A carried partner follows a moment later (e.g. through a door): give them time.
-    if (def.arrange === 'carry') {
-      const t = Date.now();
-      active.apartSince ??= t;
-      if (t - active.apartSince < COUPLE_CARRY_GRACE_MS) return;
-    }
+    if (dist <= def.maxPartnerDist + APART_SLACK) return;
     this.end(ctx.room, 'apart');
   }
 
@@ -195,18 +256,21 @@ export class CoupleActionManager {
     initiator: PlayerRole,
     id = newId(),
     at: { x: number; y: number } | null = null,
+    insisted = false,
   ): void {
     const a = room.clients.get(initiator);
     const b = room.clients.get(initiator === 'male' ? 'female' : 'male');
     if (!a || !b) return;
 
-    const timer = setTimeout(() => this.end(room, 'done'), def.durationMs);
-    timer.unref?.();
+    // A carry has no time limit: it lasts until put down.
+    const held = def.arrange === 'carry';
+    const timer = held ? undefined : setTimeout(() => this.end(room, 'done'), def.durationMs);
+    timer?.unref?.();
     room.couple.active = {
       id,
       action: def.id as CoupleActionId,
       initiator,
-      endsAt: Date.now() + def.durationMs,
+      endsAt: held ? Number.POSITIVE_INFINITY : Date.now() + def.durationMs,
       timer,
     };
 
@@ -220,7 +284,9 @@ export class CoupleActionManager {
         mx: at ? at.x : Math.round((a.x + b.x) / 2),
         my: at ? at.y : Math.round((a.y + b.y) / 2),
         left: a.x <= b.x ? a.role : b.role,
-        durationMs: def.durationMs,
+        // 0: until put down (a carry).
+        durationMs: held ? 0 : def.durationMs,
+        insisted,
       },
       initiator,
     );
@@ -294,4 +360,9 @@ function placeOk(def: CoupleActionDef, c: ActiveClient, at: { x: number; y: numb
 
 function newId(): string {
   return randomBytes(6).toString('hex');
+}
+
+/** Can the one asking insist (tap to fill the effort bar)? Intimate: if the partner allowed it. */
+function canInsist(def: CoupleActionDef, asked: ActiveClient): boolean {
+  return def.category !== 'intimate' || asked.insistIntimate === true;
 }

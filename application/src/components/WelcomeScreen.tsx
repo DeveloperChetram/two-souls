@@ -12,11 +12,14 @@ interface WelcomeScreenProps {
   connectBusy: boolean;
 }
 
+/** Letters that cannot be mistaken for one another (no I, L, O). */
+const CODE_LETTERS = 'abcdefghjkmnpqrstuvwxyz';
+
+/** A new six-letter room code (shown in capitals, e.g. "ROSEKX"). */
 const randomRoom = (): string => {
-  const bytes = new Uint8Array(8);
+  const bytes = new Uint8Array(6);
   window.crypto.getRandomValues(bytes);
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
+  return Array.from(bytes, (b) => CODE_LETTERS[b % CODE_LETTERS.length]).join('');
 };
 
 function RolePreviewCard({
@@ -164,10 +167,11 @@ export function WelcomeScreen({
               maxLength={32}
               autoComplete="off"
               spellCheck={false}
-              placeholder="e.g. a3f9-2c81-7d4b-9e01"
-              value={room}
+              placeholder="e.g. ROSEKX"
+              className="room-code"
+              value={room.toUpperCase()}
               onChange={(e) => {
-                setRoom(e.target.value);
+                setRoom(e.target.value.toLowerCase());
                 gameEngine.setWelcomeMessage('');
               }}
               onBlur={() => {

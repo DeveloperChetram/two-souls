@@ -120,6 +120,13 @@ export interface MapLayout {
     legend: Readonly<Record<string, TileName>>;
     rows: readonly string[];
   };
+  /**
+   * For a layout that adds to a map built elsewhere (the valley): tile rects [x, y, w, h]
+   * cleared of the trees, rocks and bushes already there, then `paint`ed.
+   * Used to cut a road through, e.g. the Rose Garden gate onto the Snowline Pass.
+   */
+  clear?: ReadonlyArray<readonly [number, number, number, number]>;
+  paint?: ReadonlyArray<{ rect: readonly [number, number, number, number]; tile: TileName }>;
   objects?: readonly LayoutObject[];
   benches?: readonly TilePoint[];
   lamps?: readonly TilePoint[];

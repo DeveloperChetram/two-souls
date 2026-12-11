@@ -13,6 +13,8 @@ export function App() {
 
   useEffect(() => {
     gameEngine.boot();
+    // Reloaded while in a room: straight back in, no Connect button.
+    gameEngine.autoJoin();
     const unsub = gameEngine.subscribe(setSnap);
     setSnap(gameEngine.getSnapshot());
     return () => {

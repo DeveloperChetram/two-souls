@@ -171,6 +171,8 @@ export interface Interactable {
   label: string;
   /** Not offered when the player stands more than this many px above it. */
   maxAbove?: number;
+  /** Offered within `r` px of this rect instead of the point (a bed: from any side). */
+  zone?: Rect;
   portal?: Portal;
   /** For type 'event': the world event interaction (features/world-events.ts). */
   event?: EventInteraction;
@@ -260,6 +262,26 @@ export interface CoupleSpot {
   y: number;
   /** For benches: the bench (its seats). */
   bench?: BenchObj;
+  /**
+   * The furniture's footprint (world px), for a bed: being next to any side of it counts
+   * as being at the bed (E to lie down, the bed's couple actions). The quilt fits it.
+   */
+  foot?: Rect;
+}
+
+/** A world rect (px). */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Distance (px) from a point to a rect; 0 inside it. */
+export function rectDist(r: Rect, x: number, y: number): number {
+  const dx = Math.max(r.x - x, 0, x - (r.x + r.w));
+  const dy = Math.max(r.y - y, 0, y - (r.y + r.h));
+  return Math.hypot(dx, dy);
 }
 
 /** Where a snowman can be built (shared/content/snowman.ts). */
@@ -332,6 +354,79 @@ export function collides(x: number, y: number): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Spatial index of what never moves once the world is built (objects, lights, things to
+ * use): bucketed into 256 px cells, so each frame only looks at what is near the camera
+ * or the player, however many maps the world has. Built by indexWorld() after genWorld.
+ */
+const IDX = 256;
+type Light = (typeof World.lights)[number];
+interface Buckets<T> {
+  cells: Map<number, T[]>;
+  /** How far past its cell an item can reach (sprite size, light radius, use range). */
+  pad: number;
+}
+const emptyBuckets = <T>(): Buckets<T> => ({ cells: new Map(), pad: 0 });
+let objIdx = emptyBuckets<WorldObject>();
+let lightIdx = emptyBuckets<Light>();
+let useIdx = emptyBuckets<Interactable>();
+
+const cellKey = (cx: number, cy: number) => cy * 65536 + cx;
+
+function bucket<T>(items: readonly T[], at: (t: T) => [number, number], reach: (t: T) => number): Buckets<T> {
+  const b = emptyBuckets<T>();
+  for (const t of items) {
+    const [x, y] = at(t);
+    const k = cellKey(Math.floor(x / IDX), Math.floor(y / IDX));
+    let list = b.cells.get(k);
+    if (!list) b.cells.set(k, (list = []));
+    list.push(t);
+    b.pad = Math.max(b.pad, reach(t));
+  }
+  return b;
+}
+
+function near<T>(b: Buckets<T>, x: number, y: number, w: number, h: number): T[] {
+  const out: T[] = [];
+  const cx0 = Math.floor((x - b.pad) / IDX);
+  const cy0 = Math.floor((y - b.pad) / IDX);
+  const cx1 = Math.floor((x + w + b.pad) / IDX);
+  const cy1 = Math.floor((y + h + b.pad) / IDX);
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const list = b.cells.get(cellKey(cx, cy));
+      if (list) for (const t of list) out.push(t);
+    }
+  }
+  return out;
+}
+
+/** Indexes the built world's objects, lights and interactables (call after genWorld). */
+export function indexWorld(): void {
+  objIdx = bucket(World.objects, (o) => [o.x, o.y], (o) => Math.max(o.ox, o.bw - o.ox, o.oy, o.bh - o.oy));
+  lightIdx = bucket(World.lights, (l) => [l.x, l.y], (l) => 48 * l.s);
+  useIdx = bucket(
+    World.interact,
+    (it) => [it.x, it.y],
+    (it) => (it.r || 20) + (it.zone ? Math.hypot(it.zone.w, it.zone.h) / 2 : 0),
+  );
+}
+
+/** Objects that may overlap a world rect (px); check their bounds for the exact answer. */
+export function objectsNear(x: number, y: number, w: number, h: number): WorldObject[] {
+  return near(objIdx, x, y, w, h);
+}
+
+/** Lights whose glow may reach a world rect (px). */
+export function lightsNear(x: number, y: number, w: number, h: number): Light[] {
+  return near(lightIdx, x, y, w, h);
+}
+
+/** Interactables whose range may reach a world point (px). */
+export function interactablesNear(x: number, y: number): Interactable[] {
+  return near(useIdx, x, y, 0, 0);
 }
 
 export function findFree(x: number, y: number, maxR = 96): { x: number; y: number } {
@@ -424,6 +519,29 @@ export function addObj(o: Omit<WorldObject, 'bx' | 'by' | 'bw' | 'bh'>): WorldOb
   World.objects.push(full);
   if (full.col) addCollider(full.col);
   return full;
+}
+
+/** Where to stand to use a spot alone with E, and what it says (beds: their whole side). */
+const SEAT_USE: Partial<Record<CoupleAnchor, { dy: number; r: number; label: string }>> = {
+  bed: { dy: 40, r: 24, label: 'Lie down 💤' },
+  table: { dy: 8, r: 26, label: 'Sit on a cushion' },
+  hearth: { dy: 14, r: 22, label: 'Warm up by the fire 🔥' },
+};
+
+/** Reach (px) of a bed's E prompt and couple actions, from the edge of its footprint. */
+export const BED_REACH = 14;
+
+/** Registers a couple spot, and the E-interaction to use it alone (lie down, sit...). */
+export function addCoupleSpot(spot: CoupleSpot): void {
+  World.spots.push(spot);
+  const use = SEAT_USE[spot.kind];
+  if (!use) return;
+  if (spot.foot) {
+    const f = spot.foot;
+    addInteract({ type: 'seat', spot, x: f.x + f.w / 2, y: f.y + f.h / 2, r: BED_REACH, zone: f, label: use.label });
+  } else {
+    addInteract({ type: 'seat', spot, x: spot.x, y: spot.y + use.dy, r: use.r, label: use.label });
+  }
 }
 
 export function addInteract(it: Interactable): Interactable {
@@ -622,6 +740,13 @@ export function genWorld(SPR: SpritesBank): void {
       { r: 18, maxAbove: 18 },
     );
     for (const f of R.furn) {
+      if (f.k === 'bed') {
+        // A bed for two: lie down with E, or share it (couple actions, the quilt).
+        const X = (R.rx + f.x) * TS;
+        const Y = (R.ry + f.y) * TS;
+        addCoupleSpot({ kind: 'bed', x: X + (f.w * TS) / 2, y: Y + 9, foot: { x: X, y: Y, w: f.w * TS, h: f.h * TS } });
+        continue;
+      }
       if (f.say || f.poem || f.piano) {
         addInteract({
           type: 'spot',
@@ -856,4 +981,5 @@ export function genWorld(SPR: SpritesBank): void {
   // seeded layout never changes when maps are added.
   buildMapLayouts();
   World.objects.sort((a, b) => a.y - b.y);
+  indexWorld();
 }
